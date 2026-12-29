@@ -92,3 +92,9 @@ Copy `.env.example` to `.env` and add `OPENROUTER_API_KEY` (or live Fly.io Sprit
    ```bash
    bash scripts/deploy-ctrl.sh
    ```
+
+---
+
+## License
+
+[MIT](LICENSE)

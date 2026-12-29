@@ -2,6 +2,7 @@
   "name": "nightshift",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "General-purpose autonomous job execution platform built on Fly.io Sprites",
   "type": "module",
   "workspaces": [
