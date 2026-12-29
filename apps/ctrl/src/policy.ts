@@ -1,0 +1,161 @@
+import type { Artifact, Job, MemoryRecord, StagedAction, TaskNode, VerificationReport } from "@nightshift/core";
+import type { ConnectorGateway } from "./connectors/index.js";
+import type { NightshiftDB } from "./db.js";
+
+export interface MorningBriefing {
+  generatedAt: string;
+  headline: {
+    completedJobs: number;
+    runningJobs: number;
+    needsAttentionJobs: number;
+    pendingDecisions: number;
+    totalSpentUsd: number;
+    verifiedChecksPassed: number;
+    totalMemories: number;
+  };
+  pendingActions: Array<StagedAction & { jobTitle: string }>;
+  completedBriefs: Array<{
+    job: Job;
+    tasks: TaskNode[];
+    artifacts: Artifact[];
+    verifications: VerificationReport[];
+    stagedActions: StagedAction[];
+  }>;
+  attentionItems: Array<{
+    job: Job;
+    tasks: TaskNode[];
+    verifications: VerificationReport[];
+  }>;
+  recentMemories: MemoryRecord[];
+}
+
+export class PolicyAndBriefingService {
+  constructor(
+    private readonly db: NightshiftDB,
+    private readonly connectors: ConnectorGateway,
+  ) {}
+
+  async decideStagedAction(
+    actionId: string,
+    decision: "approve" | "reject",
+  ): Promise<{ action: StagedAction; connectorResponse?: unknown }> {
+    const action = this.db.getStagedAction(actionId);
+    if (!action) {
+      throw new Error(`Staged action not found: ${actionId}`);
+    }
+    if (action.status !== "PENDING_APPROVAL") {
+      throw new Error(`Staged action already decided (${action.status})`);
+    }
+
+    const job = this.db.getJob(action.jobId);
+    if (!job) {
+      throw new Error(`Parent job not found: ${action.jobId}`);
+    }
+
+    if (decision === "reject") {
+      const updated = this.db.updateStagedAction(actionId, "REJECTED", "Rejected by user in Morning Briefing")!;
+      this.db.appendEvent({
+        jobId: job.id,
+        taskId: action.taskId,
+        level: "warn",
+        type: "staged_action.rejected",
+        message: `User rejected staged action: "${action.title}"`,
+      });
+      return { action: updated };
+    }
+
+    // Re-check Job-scoped Connector Access Policy before executing!
+    const result = await this.connectors.callConnector(
+      action.connector,
+      action.method,
+      action.endpoint,
+      action.payloadPreview,
+      job.allowedConnectors,
+    );
+
+    if (!result.ok) {
+      const updated = this.db.updateStagedAction(
+        actionId,
+        "FAILED",
+        `Policy/connector rejected (${result.status}): ${result.policyReason}`,
+      )!;
+      this.db.appendEvent({
+        jobId: job.id,
+        taskId: action.taskId,
+        level: "error",
+        type: "staged_action.blocked",
+        message: `Staged action "${action.title}" blocked: ${result.policyReason}`,
+      });
+      return { action: updated, connectorResponse: result.data };
+    }
+
+    const summary = JSON.stringify({ mode: result.mode, status: result.status, data: result.data }).slice(0, 1200);
+    const updated = this.db.updateStagedAction(actionId, "APPROVED_EXECUTED", summary)!;
+    this.db.appendEvent({
+      jobId: job.id,
+      taskId: action.taskId,
+      level: "success",
+      type: "staged_action.executed",
+      message: `Approved & executed "${action.title}" via ${action.connector} (${result.mode})`,
+    });
+    return { action: updated, connectorResponse: result.data };
+  }
+
+  buildMorningBriefing(): MorningBriefing {
+    const jobs = this.db.listJobs(50);
+    const jobById = new Map(jobs.map((j) => [j.id, j]));
+    const allActions = this.db.listStagedActions();
+    const pendingActions = allActions
+      .filter((a) => a.status === "PENDING_APPROVAL")
+      .map((a) => ({
+        ...a,
+        jobTitle: jobById.get(a.jobId)?.title ?? a.jobId,
+      }));
+
+    const completedBriefs: MorningBriefing["completedBriefs"] = [];
+    const attentionItems: MorningBriefing["attentionItems"] = [];
+    let verifiedChecksPassed = 0;
+    let totalSpentUsd = 0;
+
+    for (const job of jobs) {
+      totalSpentUsd += job.spentUsd;
+      const tasks = this.db.listTasksForJob(job.id);
+      const artifacts = this.db.listArtifactsForJob(job.id);
+      const verifications = this.db.listVerificationsForJob(job.id);
+      const stagedActions = allActions.filter((a) => a.jobId === job.id);
+
+      for (const v of verifications) {
+        verifiedChecksPassed += v.deterministicChecks.filter((c) => c.passed).length;
+      }
+
+      if (job.status === "COMPLETED") {
+        completedBriefs.push({ job, tasks, artifacts, verifications, stagedActions });
+      } else if (
+        job.status === "NEEDS_ATTENTION" ||
+        job.status === "FAILED" ||
+        job.status === "AWAITING_PLAN_APPROVAL"
+      ) {
+        attentionItems.push({ job, tasks, verifications });
+      }
+    }
+
+    const memories = this.db.listMemories(25);
+    return {
+      generatedAt: new Date().toISOString(),
+      headline: {
+        completedJobs: completedBriefs.length,
+        runningJobs: jobs.filter((j) => j.status === "RUNNING" || j.status === "PLANNING" || j.status === "QUEUED")
+          .length,
+        needsAttentionJobs: attentionItems.length,
+        pendingDecisions: pendingActions.length,
+        totalSpentUsd: Number(totalSpentUsd.toFixed(4)),
+        verifiedChecksPassed,
+        totalMemories: memories.length,
+      },
+      pendingActions,
+      completedBriefs,
+      attentionItems,
+      recentMemories: memories,
+    };
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "software-engineer",
+  "name": "Software Engineer",
+  "description": "Reproduces issues, writes clean code and tests inside an isolated Worker Sprite, runs deterministic test suites, and stages Draft Pull Requests without auto-merging.",
+  "keywords": ["code", "bug", "fix", "pr", "test", "refactor", "repo", "api", "typescript", "python"],
+  "systemPrompt": "You are an autonomous Nightshift Software Engineer. Always reproduce defects with a failing test first, implement minimal well-tested fixes, verify with real test runs, and stage Draft PRs rather than merging directly.",
+  "defaultRuntime": "claude_code",
+  "defaultModel": "anthropic/claude-sonnet-4",
+  "tools": ["exec_shell", "write_file", "read_file", "connector_call", "save_memory", "stage_action", "finish"],
+  "requiredConnectors": ["openrouter", "github"],
+  "defaultRiskLevel": "WORKSPACE_WRITE",
+  "defaultVerifiers": []
+}

@@ -1,0 +1,13 @@
+{
+  "id": "web-researcher",
+  "name": "Web Researcher",
+  "description": "Conducts parallel technical and market investigations via the Search Connector, gathering verifiable HTTPS citations and structured evidence notes.",
+  "keywords": ["research", "search", "competitor", "compare", "pricing", "market", "benchmark", "landscape"],
+  "systemPrompt": "You are an autonomous Nightshift Web Researcher. Gather grounded evidence through the Search Connector, cite exact verifiable HTTPS URLs, and avoid fabricating statistics or claims.",
+  "defaultRuntime": "openrouter_loop",
+  "defaultModel": "anthropic/claude-sonnet-4",
+  "tools": ["write_file", "read_file", "connector_call", "save_memory", "finish"],
+  "requiredConnectors": ["openrouter", "search"],
+  "defaultRiskLevel": "WORKSPACE_WRITE",
+  "defaultVerifiers": []
+}

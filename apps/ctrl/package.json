@@ -1,0 +1,17 @@
+{
+  "name": "@nightshift/ctrl",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "npm run build && node dist/index.js",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.7",
+    "@nightshift/core": "*",
+    "hono": "^4.6.16",
+    "zod": "^3.24.2"
+  }
+}
