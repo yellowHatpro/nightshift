@@ -1,0 +1,307 @@
+import { z } from "zod";
+
+export const RiskLevelSchema = z.enum([
+  "READ_ONLY",
+  "WORKSPACE_WRITE",
+  "STAGED_EXTERNAL",
+  "IRREVERSIBLE",
+]);
+export type RiskLevel = z.infer<typeof RiskLevelSchema>;
+
+export const RuntimeKindSchema = z.enum([
+  "openrouter_loop",
+  "claude_code",
+  "codex",
+  "gemini_cli",
+]);
+export type RuntimeKind = z.infer<typeof RuntimeKindSchema>;
+
+export const ApprovalModeSchema = z.enum([
+  "stage_for_briefing",
+  "approve_plan",
+  "auto_safe",
+]);
+export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
+
+export const JobStatusSchema = z.enum([
+  "QUEUED",
+  "PLANNING",
+  "AWAITING_PLAN_APPROVAL",
+  "RUNNING",
+  "VERIFYING",
+  "NEEDS_ATTENTION",
+  "COMPLETED",
+  "FAILED",
+  "CANCELLED",
+]);
+export type JobStatus = z.infer<typeof JobStatusSchema>;
+
+export const TaskStatusSchema = z.enum([
+  "PENDING",
+  "RUNNING",
+  "VERIFYING",
+  "SUCCEEDED",
+  "FAILED",
+  "BLOCKED",
+  "SKIPPED",
+]);
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+export const ConnectorGrantSchema = z.object({
+  connector: z.enum(["openrouter", "github", "slack", "search", "box", "pinecone", "deepgram"]),
+  allowedEndpoints: z.array(z.string()).default(["/*"]),
+  blockedEndpoints: z.array(z.string()).default([]),
+});
+export type ConnectorGrant = z.infer<typeof ConnectorGrantSchema>;
+
+export const DeliverableSpecSchema = z.object({
+  name: z.string().min(1),
+  kind: z.enum(["markdown", "code_diff", "file", "json", "url", "audio"]).default("markdown"),
+  description: z.string().default(""),
+});
+export type DeliverableSpec = z.infer<typeof DeliverableSpecSchema>;
+
+export const VerifierSpecSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("shell_exit_zero"),
+    name: z.string(),
+    command: z.string(),
+  }),
+  z.object({
+    type: z.literal("file_exists"),
+    name: z.string(),
+    path: z.string(),
+    minBytes: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    type: z.literal("http_urls_ok"),
+    name: z.string(),
+    artifactPath: z.string(),
+    minUrls: z.number().int().nonnegative().default(1),
+  }),
+  z.object({
+    type: z.literal("text_constraints"),
+    name: z.string(),
+    artifactPath: z.string(),
+    requiredSubstrings: z.array(z.string()).default([]),
+    maxLineChars: z.number().int().positive().optional(),
+    minWords: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    type: z.literal("json_valid"),
+    name: z.string(),
+    artifactPath: z.string(),
+    requiredKeys: z.array(z.string()).default([]),
+  }),
+  z.object({
+    type: z.literal("critic_review"),
+    name: z.string(),
+    minScore: z.number().min(0).max(100).default(75),
+  }),
+]);
+export type VerifierSpec = z.infer<typeof VerifierSpecSchema>;
+
+export const JobConstraintsSchema = z.object({
+  maxBudgetUsd: z.number().positive().max(50).default(1.5),
+  maxDurationSec: z.number().int().positive().max(14400).default(900),
+  maxTasks: z.number().int().min(1).max(10).default(6),
+  deadline: z.string().optional(),
+  approvalMode: ApprovalModeSchema.default("stage_for_briefing"),
+});
+export type JobConstraints = z.infer<typeof JobConstraintsSchema>;
+
+export const TriggerSpecSchema = z.object({
+  type: z.enum(["on_demand", "cron", "webhook"]).default("on_demand"),
+  schedule: z.string().optional(),
+  webhookSource: z.string().optional(),
+});
+export type TriggerSpec = z.infer<typeof TriggerSpecSchema>;
+
+export const CreateJobInputSchema = z.object({
+  title: z.string().min(2).max(140),
+  objective: z.string().min(5).max(8000),
+  context: z.string().max(16000).optional(),
+  domainHint: z.string().optional(),
+  constraints: JobConstraintsSchema.optional(),
+  allowedConnectors: z.array(ConnectorGrantSchema).optional(),
+  expectedDeliverables: z.array(DeliverableSpecSchema).optional(),
+  acceptanceCriteria: z.array(z.string()).optional(),
+  trigger: TriggerSpecSchema.optional(),
+  simulateFailureOnce: z.boolean().optional(),
+});
+export type CreateJobInput = z.infer<typeof CreateJobInputSchema>;
+
+export const JobSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  objective: z.string(),
+  context: z.string().optional(),
+  domainHint: z.string().optional(),
+  constraints: JobConstraintsSchema,
+  allowedConnectors: z.array(ConnectorGrantSchema),
+  expectedDeliverables: z.array(DeliverableSpecSchema),
+  acceptanceCriteria: z.array(z.string()),
+  trigger: TriggerSpecSchema,
+  status: JobStatusSchema,
+  spentUsd: z.number().nonnegative().default(0),
+  summary: z.string().optional(),
+  error: z.string().optional(),
+  simulateFailureOnce: z.boolean().default(false),
+  createdAt: z.string(),
+  startedAt: z.string().optional(),
+  completedAt: z.string().optional(),
+});
+export type Job = z.infer<typeof JobSchema>;
+
+export const TaskNodeSchema = z.object({
+  id: z.string(),
+  jobId: z.string(),
+  title: z.string(),
+  instructions: z.string(),
+  dependsOn: z.array(z.string()).default([]),
+  capabilityId: z.string(),
+  runtime: RuntimeKindSchema.default("openrouter_loop"),
+  model: z.string().optional(),
+  connectorScopes: z.array(z.string()).default([]),
+  riskLevel: RiskLevelSchema.default("WORKSPACE_WRITE"),
+  verifiers: z.array(VerifierSpecSchema).default([]),
+  preCheckpointId: z.string().optional(),
+  postCheckpointId: z.string().optional(),
+  attempts: z.number().int().nonnegative().default(0),
+  maxAttempts: z.number().int().min(1).max(4).default(2),
+  rollbackOnRetry: z.boolean().default(true),
+  status: TaskStatusSchema.default("PENDING"),
+  outputSummary: z.string().optional(),
+  error: z.string().optional(),
+  spentUsd: z.number().nonnegative().default(0),
+  startedAt: z.string().optional(),
+  completedAt: z.string().optional(),
+});
+export type TaskNode = z.infer<typeof TaskNodeSchema>;
+
+export const PlannedTaskSchema = z.object({
+  key: z.string().min(1).max(40),
+  title: z.string().min(2).max(140),
+  instructions: z.string().min(5),
+  dependsOn: z.array(z.string()).default([]),
+  capabilityId: z.string(),
+  runtime: RuntimeKindSchema.default("openrouter_loop"),
+  model: z.string().optional(),
+  connectorScopes: z.array(z.string()).default([]),
+  riskLevel: RiskLevelSchema.default("WORKSPACE_WRITE"),
+  verifiers: z.array(VerifierSpecSchema).default([]),
+});
+export type PlannedTask = z.infer<typeof PlannedTaskSchema>;
+
+export const ExecutionPlanSchema = z.object({
+  rationale: z.string(),
+  tasks: z.array(PlannedTaskSchema).min(1).max(10),
+});
+export type ExecutionPlan = z.infer<typeof ExecutionPlanSchema>;
+
+export const CapabilitySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  keywords: z.array(z.string()).default([]),
+  systemPrompt: z.string(),
+  defaultRuntime: RuntimeKindSchema.default("openrouter_loop"),
+  defaultModel: z.string().default("anthropic/claude-sonnet-4"),
+  tools: z.array(z.string()).default(["shell", "fs_read", "fs_write", "connector_http", "memory_search", "memory_write", "stage_action"]),
+  requiredConnectors: z.array(z.string()).default(["openrouter"]),
+  defaultRiskLevel: RiskLevelSchema.default("WORKSPACE_WRITE"),
+  defaultVerifiers: z.array(VerifierSpecSchema).default([]),
+});
+export type Capability = z.infer<typeof CapabilitySchema>;
+
+export const ArtifactSchema = z.object({
+  id: z.string(),
+  jobId: z.string(),
+  taskId: z.string(),
+  kind: z.enum(["markdown", "code_diff", "file", "json", "url", "audio"]),
+  name: z.string(),
+  pathOrUri: z.string(),
+  contentPreview: z.string().optional(),
+  summary: z.string(),
+  createdAt: z.string(),
+});
+export type Artifact = z.infer<typeof ArtifactSchema>;
+
+export const StagedActionSchema = z.object({
+  id: z.string(),
+  jobId: z.string(),
+  taskId: z.string(),
+  title: z.string(),
+  description: z.string(),
+  connector: z.string(),
+  method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
+  endpoint: z.string(),
+  payloadPreview: z.record(z.unknown()),
+  status: z.enum(["PENDING_APPROVAL", "APPROVED_EXECUTED", "REJECTED", "FAILED"]),
+  executionResult: z.string().optional(),
+  createdAt: z.string(),
+  decidedAt: z.string().optional(),
+});
+export type StagedAction = z.infer<typeof StagedActionSchema>;
+
+export const DeterministicCheckResultSchema = z.object({
+  name: z.string(),
+  type: z.string(),
+  passed: z.boolean(),
+  evidence: z.string(),
+});
+export type DeterministicCheckResult = z.infer<typeof DeterministicCheckResultSchema>;
+
+export const CriticReviewSchema = z.object({
+  model: z.string(),
+  score: z.number().min(0).max(100),
+  verdict: z.enum(["PASS", "REVISE", "FAIL"]),
+  findings: z.array(z.string()),
+});
+export type CriticReview = z.infer<typeof CriticReviewSchema>;
+
+export const VerificationReportSchema = z.object({
+  id: z.string(),
+  jobId: z.string(),
+  taskId: z.string(),
+  attempt: z.number().int().positive(),
+  passed: z.boolean(),
+  deterministicChecks: z.array(DeterministicCheckResultSchema),
+  criticReview: CriticReviewSchema.optional(),
+  createdAt: z.string(),
+});
+export type VerificationReport = z.infer<typeof VerificationReportSchema>;
+
+export const MemoryRecordSchema = z.object({
+  id: z.string(),
+  namespace: z.string(),
+  title: z.string(),
+  content: z.string(),
+  sourceJobId: z.string(),
+  tags: z.array(z.string()).default([]),
+  createdAt: z.string(),
+});
+export type MemoryRecord = z.infer<typeof MemoryRecordSchema>;
+
+export const JobEventSchema = z.object({
+  id: z.number().int().optional(),
+  jobId: z.string(),
+  taskId: z.string().optional(),
+  level: z.enum(["info", "warn", "error", "success"]).default("info"),
+  type: z.string(),
+  message: z.string(),
+  meta: z.record(z.unknown()).optional(),
+  createdAt: z.string(),
+});
+export type JobEvent = z.infer<typeof JobEventSchema>;
+
+export const ScheduledJobSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  cronExpr: z.string(),
+  jobTemplate: CreateJobInputSchema,
+  enabled: z.boolean().default(true),
+  lastRunAt: z.string().optional(),
+  createdAt: z.string(),
+});
+export type ScheduledJob = z.infer<typeof ScheduledJobSchema>;

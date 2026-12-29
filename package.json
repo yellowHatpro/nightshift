@@ -1,0 +1,23 @@
+{
+  "name": "nightshift",
+  "version": "0.1.0",
+  "private": true,
+  "description": "General-purpose autonomous job execution platform built on Fly.io Sprites",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @nightshift/core && npm run build -w @nightshift/worker && npm run build -w @nightshift/ctrl && npm run build -w @nightshift/cli && npm run build -w @nightshift/mcp && npm run build -w @nightshift/web",
+    "build:backend": "npm run build -w @nightshift/core && npm run build -w @nightshift/worker && npm run build -w @nightshift/ctrl && npm run build -w @nightshift/cli && npm run build -w @nightshift/mcp",
+    "dev:worker": "npm run dev -w @nightshift/worker",
+    "dev:ctrl": "npm run dev -w @nightshift/ctrl",
+    "dev:web": "npm run dev -w @nightshift/web",
+    "test": "npm run build:backend && node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.3"
+  }
+}
