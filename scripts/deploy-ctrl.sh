@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Builds and deploys `nightshift-ctrl` (Control Plane + Web UI + Capabilities) to the trusted Fly.io Sprite.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+SPRITE="${SPRITE_BIN:-sprite}"
+CTRL="${CTRL_SPRITE:-nightshift-ctrl}"
+
+[ -f .env.worker ] || { echo "Run scripts/build-worker-baseline.sh first"; exit 1; }
+if [ ! -f .env.ctrl ]; then
+  cat > .env.ctrl <<EOF
+PORT=8080
+NIGHTSHIFT_PASSWORD=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+NIGHTSHIFT_PUBLIC_DEMO=true
+NIGHTSHIFT_DATA_DIR=/home/sprite/nightshift-data
+# Set your Fly Sprites Connectors Gateway URLs below:
+# OPENROUTER_GATEWAY_URL=http://sprite.internal/v1/gateway/openrouter/<connection-id>
+# GITHUB_GATEWAY_URL=http://sprite.internal/v1/gateway/github/<connection-id>
+# SLACK_GATEWAY_URL=http://sprite.internal/v1/gateway/slack/<connection-id>
+# SEARCH_GATEWAY_URL=http://sprite.internal/v1/gateway/custom/<connection-id>
+EOF
+  echo "Created .env.ctrl — add your Sprites Connector gateway URLs and re-run if needed."
+fi
+
+echo "1/3 Building core, ctrl, and web UI"
+npm run build
+
+echo "2/3 Packaging and pushing to $CTRL"
+tmp=$(mktemp -d)
+mkdir -p "$tmp/nightshift"
+cp package.json "$tmp/nightshift/"
+cp -r packages/core/package.json packages/core/dist "$tmp/nightshift/" 2>/dev/null || true
+mkdir -p "$tmp/nightshift/packages/core" "$tmp/nightshift/apps/ctrl" "$tmp/nightshift/apps/web"
+cp packages/core/package.json "$tmp/nightshift/packages/core/"
+cp -r packages/core/dist "$tmp/nightshift/packages/core/"
+cp apps/ctrl/package.json "$tmp/nightshift/apps/ctrl/"
+cp -r apps/ctrl/dist "$tmp/nightshift/apps/ctrl/"
+cp -r apps/web/dist "$tmp/nightshift/apps/web/"
+cp -r capabilities "$tmp/nightshift/"
+cat .env.worker .env.ctrl > "$tmp/nightshift/nightshift.env"
+
+tar -C "$tmp" -cf - nightshift | "$SPRITE" exec -s "$CTRL" --stdin -- bash -c '
+  mkdir -p ~/nightshift ~/nightshift-data
+  rm -rf ~/nightshift/apps ~/nightshift/packages ~/nightshift/capabilities
+  tar -xf - -C ~
+  chmod 600 ~/nightshift/nightshift.env
+  cd ~/nightshift && npm install --omit=dev --workspace=@nightshift/core --workspace=@nightshift/ctrl
+'
+rm -rf "$tmp"
+
+echo "3/3 Starting/restarting sprite-env service on :8080"
+"$SPRITE" exec -s "$CTRL" --no-stdin -- bash -c '
+  if sprite-env services restart nightshift-ctrl >/dev/null 2>&1; then
+    echo "Service restarted"
+  else
+    sprite-env services create nightshift-ctrl \
+      --cmd /bin/bash \
+      --args "-lc,cd ~/nightshift && exec node apps/ctrl/dist/index.js" \
+      --dir /home/sprite/nightshift \
+      --http-port 8080
+  fi
+'
+
+URL=$("$SPRITE" info -s "$CTRL" | awk '/^URL/{print $2}')
+echo "Deployed Nightshift Control Plane: $URL"
