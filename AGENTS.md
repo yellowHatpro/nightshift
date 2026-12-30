@@ -2,7 +2,7 @@
 
 This document is the canonical guide for AI coding agents and human contributors working in the **Nightshift** repository.
 
-**How to read it:** Sections 1-5 are the premise, the trust boundary, and the rules. Section 6 is the **target** architecture, which is mostly not built yet. Section 7 records decisions and their status, section 8 lists known gaps in the current code, and section 9 is the plan. Update sections 7-9 in the same change that makes them out of date.
+**How to read it:** Sections 1-5 are the premise, the trust boundary, and the rules. Section 6 is the **target** architecture. Its status note says which parts are built. Section 7 records decisions and their status, section 8 lists known gaps in the current code, and section 9 is the plan. Update sections 7-9 in the same change that makes them out of date.
 
 ## 1. Product Premise
 
@@ -127,7 +127,7 @@ bash scripts/dev-local.sh   # Run Worker (:8081) + Control Plane & Web UI (:8080
 
 ## 6. Target Architecture
 
-> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, and the adapters for Claude Code, Codex, OpenCode, and Pi. Not built: the Antigravity adapter, verification of repository tasks on the worker Sprite, draft PRs from a tested branch, quota, handoff, and time extensions. The code tracks dollars instead of quota.
+> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, the adapters for Claude Code, Codex, OpenCode, and Pi, reported usage, allowances, handoff between agents, draft PRs from a tested branch, and an optional second test run on the worker Sprite. Not built: the Antigravity adapter, estimates of quota before the work, the morning reserve, and time extensions.
 
 ### 6.1 Three zones
 
@@ -163,16 +163,18 @@ Each adapter answers five questions:
 4. **Limit:** How is a limit recognized, and when does it reset?
 5. **Skills:** What work is the agent good at?
 
-Built adapters: **Claude Code, Codex, OpenCode, Pi** (`apps/cli/src/agents/`). A new agent must need only a new adapter and one line in `agents/index.ts`. The adapters answer questions 1 and 2, and they report cost if the agent does.
+Built adapters: **Claude Code, Codex, OpenCode, Pi** (`apps/cli/src/agents/`). A new agent must need only a new adapter and one line in `agents/index.ts`. The adapters answer questions 1 to 4. They report tokens without cached input, and the cost if the agent gives one.
 
 Rules for an adapter:
 - An agent without its own sandbox sets `needsSandbox`. Nightshift then starts it through `agents/sandbox.ts`.
 - Do not load the personal skills, instructions, extensions, or MCP servers of the user, if the agent permits this. They can be private, and they fill the context of the model.
-- Keep login and payment errors on the computer (`publicError`). They can contain account names.
+- Keep login, limit, and payment errors on the computer (`readFailure`). They can contain account names.
 - If the agent gives no report in the agreed form, the task goes to **Needs attention**.
 - Check the flags against the real program with a local stand-in model. The stand-in agents in the tests cannot find a wrong flag.
 
 ### 6.3 Quota and allowance
+
+**Built:** The user can set the most tokens that each agent uses in 5 hours and in 7 days (`apps/ctrl/src/agent-limits.ts`). These windows move with the time, so they are not the exact windows of a plan. At a limit or an allowance, the runner saves the work and the next `--agent` continues. When all agents are at a limit, the task goes back to **Tonight** and starts again without the user. The rest of this section is the target.
 
 At setup, Nightshift detects the installed agents, then asks the user for each agent's:
 - plan limits and reset times, where the agent does not report them
@@ -233,19 +235,21 @@ No task may block the others (no starvation):
 
 | # | Decision | Status |
 | :--- | :--- | :--- |
-| D1 | Ask the user for an allowance for each agent, and track the short window and the weekly limit | Decided |
+| D1 | Ask the user for an allowance for each agent, and track the short window and the weekly limit | Built (tokens that the agents report) |
 | D2 | Support any mix of agents; do not assume a fixed set | Decided |
 | D3 | Keeping the computer awake is the user's responsibility and out of scope for the hackathon | Decided |
-| D4 | Agents run on the user's computer; Sprites do control and verification | Built (agents and control); Proposed (verification on the worker) |
+| D4 | Agents run on the user's computer; Sprites do control and verification | Built. The second test run on the worker is off by default (`--check-on-worker`), because it sends the code to the worker |
 | D5 | One adapter for each agent | Built (Claude Code, Codex, OpenCode, Pi); Proposed (Antigravity) |
 | D6 | Focus the first version on one job: fix a repository issue and stage a tested draft PR | Proposed |
 | D7 | Remove the Slack connector; the UI shows only connections that work | Done |
-| D8 | Public view is read-only; every write needs the password | Proposed |
+| D8 | Public view is read-only; every write needs the password | Built |
 | D9 | Tasks run in parallel, each in its own copy of the repository; a rollback uses the full Sprite checkpoint when the task is alone, and only the task folder when other tasks are active | Decided (parallel work); Built (rollback method) |
 | D10 | The user starts Nightshift from a connected agent; the Kanban board is the main screen | Decided |
 | D11 | Easy to undo: take the safest option and use **Needs attention**. Not easy to undo: stop first and use **Needs you** | Decided |
 | D12 | Nightshift selects tasks by priority, and a slow task must not block the others | Decided |
 | D13 | The Local Runner uses the Nightshift password. The user selects the repositories and the commands on their own computer | Built |
+| D14 | A push and a draft PR use the user's own GitHub login, on the user's computer, and only after the user asks for them | Built |
+| D15 | A task that waits for an agent limit stays in **Tonight** and continues without the user | Built |
 
 **Open questions**
 - Can each agent run unattended, what usage data does it give, and how does it report a limit?
@@ -260,7 +264,7 @@ No task may block the others (no starvation):
 Remove an item when its fix and regression test land.
 
 **Safety**
-- The current code is a local prototype and is not hardened. Do not expose it to the internet or connect live GitHub credentials until Phase 1 is complete.
+- The deployment on real Sprites is not tested yet. Until it is, do not connect live GitHub credentials to it.
 - Keep the details of unfixed security problems out of this file, commit messages, and public issues. Record them in `SECURITY-GAPS.private.md`, which Git ignores.
 
 **Reliability**
@@ -268,11 +272,12 @@ Remove an item when its fix and regression test land.
 - When other tasks are active, a rollback restores only the folder of the failed task. Changes outside that folder stay.
 
 **Function**
-- The tests of a repository task run on the user's computer, outside the sandbox of the agent. They must also run on the worker Sprite.
+- The tests of a repository task run on the user's computer, outside the sandbox of the agent. The second run on the worker is for tests that need no installation, because the worker has no internet access.
+- The limit messages of the agents are read from their text. They are tested with stand-ins, not with a real limit. Without a known time, an agent waits one hour.
+- Codex reports tokens only at the end of a run, so it can pass its allowance during one run.
 - A full run with a real model is confirmed for OpenCode only, without the sandbox. Claude Code, Codex, and Pi are not confirmed yet.
 - The macOS sandbox for OpenCode and Pi has a test, but the test skips where a sandbox cannot start. Linux has no sandbox for them.
 - In that sandbox, an agent can read most files of the user and has network access. Codex reports no price, so its cost limit has no effect.
-- A repository task ends with a tested branch. It does not prepare a draft PR yet.
 - A connected runner polls every few seconds, so it keeps the control Sprite awake.
 - Without an LLM key, jobs without a repository write prepared sample content. Those engineering jobs always "fix" the same sample `src/retry.mjs`.
 - Fixed workflows live in `planner.ts` and `agent-loop.ts`, which conflicts with rule 4.1.
@@ -284,10 +289,10 @@ Remove an item when its fix and regression test land.
 | Phase | Work | Done when |
 | :--- | :--- | :--- |
 | **0. Test the agents** | Check unattended use, usage data, limit messages, and plan terms for each first adapter | The open questions about agents in section 7 have answers |
-| **1. Make it safe** | Fix the safety gaps | Each safety gap has a regression test |
-| **2. Real work** | Local Runner, first adapter, isolated repository copy, verification on the worker, draft PR | One real issue becomes a tested draft PR |
-| **3. The night** | Preparation questions, the six board columns, task selection, time limits, parallel tasks | A slow task and a blocked task do not stop the other tasks |
-| **4. Quota and handoff** | Allowance setup, quota ledger, second adapter, handoff note | A task moves from one agent to another at the allowance and still passes |
+| **1. Make it safe** (code complete) | Fix the safety gaps | Each safety gap has a regression test |
+| **2. Real work** (code complete) | Local Runner, first adapter, isolated repository copy, verification on the worker, draft PR | One real issue becomes a tested draft PR |
+| **3. The night** (code complete) | Preparation questions, the six board columns, task selection, time limits, parallel tasks | A slow task and a blocked task do not stop the other tasks |
+| **4. Quota and handoff** (code complete) | Allowance setup, quota ledger, second adapter, handoff note | A task moves from one agent to another at the allowance and still passes |
 | **5. Reliability** | Fix the reliability and function gaps; update dependencies with known vulnerabilities | `npm test` passes repeatedly with no network |
 | **6. Deploy and demo** | Deploy both Sprites, connect the runner, rehearse | The demo below works from start to finish |
 

@@ -67,14 +67,20 @@ nightshift runner --agent opencode   # Leave this window open at night
 | `opencode` | OpenCode | From Nightshift, macOS only | Yes |
 | `pi` | Pi | From Nightshift, macOS only | Yes |
 
-Use `--model` to select a model, for example `--agent pi --model openrouter/<model>`. The card shows which agent did the work.
+To select a model, add it after `=`, for example `--agent pi=openrouter/<model>`. The card shows which agent did the work.
+
+**More than one agent:** Use `--agent` again, for example `--agent claude --agent pi`. The first agent works first. When it reaches a limit, or has no login, the next one continues in the same copy. When all agents are at a limit, the task waits and continues by itself.
+
+**Allowance:** The **Agents** page shows the tokens that each agent used in the last 5 hours and 7 days. Set an allowance there to keep a part of your plan for the day. The numbers come from the agents, and they include only work for Nightshift.
 
 1. The runner makes a separate copy of the repository, on the branch `nightshift/<task>`. Your folder does not change, and nothing is pushed.
 2. The agent works in a sandbox, with your own login. The login stays on your computer.
 3. The runner runs your tests. If they fail, the agent gets one more attempt with the test output.
 4. The card shows the changed lines and the test result. A task without a change or without a passed test never goes to **Done** by itself.
 
-In the morning, look at the branch with `git switch nightshift/<task>`, then merge it or delete it.
+In the morning, look at the branch with `git switch nightshift/<task>`, then merge it or delete it. If the repository comes from GitHub, **Open draft PR** on the card pushes the branch and opens a draft pull request with your own `gh` login. Nightshift never pushes before you select this button.
+
+**A second test run on the worker:** Add `--check-on-worker` to run the tests again on the worker, which has no login and no network. This sends the files of the branch to your worker. The tests must not need an installation.
 
 By default, the runner uses `npm ci` and `npm test`. Set other commands with `--setup` and `--test`. See `nightshift runner --help` for all options. The tests run on your computer with your permissions, so offer only repositories that you trust.
 
@@ -103,7 +109,8 @@ Add the printed `nightshift` server to Claude Code, Codex, or Antigravity MCP se
 - *"Before I sleep, have Nightshift fix the retry bug in this repository, research cloud sandbox competitors, and draft a launch thread."*
 - *"Start the night."*
 - *"Show me my Nightshift board."*
-- *"Approve the staged Draft PR from Nightshift."*
+- *"Let Claude Code use at most 200,000 tokens in 5 hours tonight."*
+- *"Open a draft PR for the retry fix."*
 
 ### 2. Or Use the CLI (`apps/cli`)
 ```bash
@@ -126,7 +133,7 @@ npm test                    # Runs unit + full 3-workflow E2E test suite
 bash scripts/dev-local.sh   # Starts Worker (:8081) + Control Plane & Web UI (:8080)
 ```
 
-Open **http://127.0.0.1:8080** and select **Run three sample tasks**. The security drill is in the system dialog (the button with the green dot).
+Open **http://127.0.0.1:8080** and select **Run sample tasks**. The security drill is in the system dialog (the button at the bottom of the sidebar).
 
 ### Enabling Live LLMs & Connectors Locally (Optional)
 Copy `.env.example` to `.env` and add `OPENROUTER_API_KEY` (or live Fly.io Sprites Connector gateway URLs). Without keys set, Nightshift runs in transparent deterministic local-workspace mode so you can exercise real shell tests, real file artifacts, checkpoint rollbacks, and approvals offline.
@@ -150,6 +157,13 @@ Copy `.env.example` to `.env` and add `OPENROUTER_API_KEY` (or live Fly.io Sprit
    bash scripts/deploy-ctrl.sh
    ```
    The script writes a random `NIGHTSHIFT_PASSWORD` to `.env.ctrl`. The board asks for it. For a public read-only board, set `NIGHTSHIFT_PUBLIC_VIEW=true`. Changes always need the password.
+
+### Add Tasks From GitHub Issues (Optional)
+
+1. Set `NIGHTSHIFT_WEBHOOK_SECRET` to a long random value.
+2. In the settings of the repository, add a webhook to `<your Nightshift URL>/api/webhooks/github`.
+3. Select the content type `application/json`, enter the same secret, and select the event **Issues**.
+4. Give an issue the label `nightshift`. The task goes to **Tonight** and waits for you, because other people can write the text of an issue.
 
 The browser closes its live connection when the page is hidden, so an open tab does not keep the Sprite awake.
 
