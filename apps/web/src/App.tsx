@@ -1,13 +1,14 @@
 import { Columns3, List, PanelLeft, Play, Plus, Settings2, SquareChartGantt, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
 import { api, onPasswordNeeded, watchBoard, type Board, type BoardCard, type BoardColumn } from "./api";
+import { Agents } from "./components/Agents";
 import { AddTask, PasswordDialog, SystemStatus, useHealth } from "./components/Dialogs";
 import { Kanban } from "./components/Kanban";
 import { Palette, type Command } from "./components/Palette";
 import { PAGES, Sidebar, type Page } from "./components/Sidebar";
 import { TaskDetail } from "./components/TaskDetail";
 import { Files, ListView, Memory, Timeline } from "./components/Views";
-import { COLUMNS, MOD, Sign, signOf, SourceMark, Spinner, useAction } from "./ui";
+import { COLUMNS, duration, MOD, Sign, signOf, SourceMark, Spinner, useAction, workedMs } from "./ui";
 
 type View = "board" | "list" | "timeline";
 const VIEWS = [
@@ -249,12 +250,18 @@ export function App() {
             <>
               <header className="pane-head">
                 <h1>{current.label}</h1>
-                <input type="search" className="find push" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />
+                {page !== "agents" && <input type="search" className="find push" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />}
               </header>
-              {page === "files" ? <Files version={version} query={query} onOpen={openTask} /> : <Memory version={version} query={query} />}
+              {page === "agents" ? (
+                <Agents agents={board?.agents} />
+              ) : page === "files" ? (
+                <Files version={version} query={query} onOpen={openTask} />
+              ) : (
+                <Memory version={version} query={query} />
+              )}
             </>
           ) : all.length === 0 ? (
-            board && <FirstTask onAdd={() => setDialog("add")} />
+            !board ? !problem && <p className="empty">Loading the board…</p> : <FirstTask onAdd={() => setDialog("add")} />
           ) : (
             <>
               <header className="pane-head">
@@ -266,14 +273,15 @@ export function App() {
                   ))}
                 </div>
                 {sources.length > 1 && (
-                  <select className="quiet push" aria-label="Agent" value={source} onChange={(e) => setSource(e.target.value)}>
-                    <option value="">All agents</option>
+                  <select className="quiet push" aria-label="Added by" value={source} onChange={(e) => setSource(e.target.value)}>
+                    <option value="">Added by anyone</option>
                     {sources.map((s) => (
                       <option key={s}>{s}</option>
                     ))}
                   </select>
                 )}
               </header>
+              <Morning cards={cards} now={now} />
               {view === "list" ? (
                 <ListView cards={cards} now={now} onOpen={openTask} />
               ) : view === "timeline" ? (
@@ -360,6 +368,33 @@ function Night({ board }: { board: Board }) {
         </button>
       )}
     </div>
+  );
+}
+
+/** What the night did. It shows when all work ended, for the tasks that ended in the last 16 hours. */
+function Morning({ cards, now }: { cards: BoardCard[]; now: number }) {
+  if (cards.some((c) => c.column === "working" || c.status === "QUEUED")) return null;
+  const ended = cards.filter((c) => c.startedAt && c.completedAt && c.column !== "tonight" && now - Date.parse(c.completedAt) < 16 * 3_600_000);
+  if (ended.length === 0) return null;
+  const count = (column: BoardColumn) => ended.filter((c) => c.column === column).length;
+  const parts = (
+    [
+      ["done", "done"],
+      ["needs_you", "waiting for you"],
+      ["attention", "to review"],
+      ["more_time", "out of time"],
+    ] as const
+  ).filter(([column]) => count(column) > 0);
+  return (
+    <p className="morning">
+      <b>The night is complete.</b>
+      {parts.map(([column, label]) => (
+        <span key={column} className="state">
+          <Sign state={column} /> {count(column)} {label}
+        </span>
+      ))}
+      <span>{duration(ended.reduce((ms, c) => ms + workedMs(c, now), 0))} of work</span>
+    </p>
   );
 }
 

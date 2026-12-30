@@ -7,6 +7,7 @@ import type {
   JobEvent,
   MemoryRecord,
   Priority,
+  PullRequest,
   StagedAction,
   TaskNode,
   VerificationReport,
@@ -40,12 +41,41 @@ export interface BoardCard {
   startedAt?: string;
   completedAt?: string;
   note?: string;
+  /** When an agent can work on this task again. */
+  waitsUntil?: string;
+  pullRequest?: PullRequest;
+  canOpenPr: boolean;
   choices: Choice[];
   actions: Array<{ id: string; title: string; description: string; easyToUndo: boolean; target: string }>;
   simulatedAction: boolean;
 }
 
+export interface Allowance {
+  fiveHours?: number;
+  week?: number;
+}
+
+export interface AgentState {
+  name: string;
+  connected: boolean;
+  paused?: { why: "limit" | "allowance"; until: string };
+  needsAccess: boolean;
+  allowance: Allowance;
+  used: { fiveHours: number; week: number };
+  costUsd: number;
+  tasks: number;
+}
+
+export interface AgentUse {
+  runId: string;
+  agent: string;
+  tokens: number;
+  costUsd: number;
+  stopped?: "limit" | "allowance" | "access";
+}
+
 export interface Board {
+  agents: AgentState[];
   cards: BoardCard[];
   counts: Record<BoardColumn, number>;
   ready: number;
@@ -56,6 +86,7 @@ export interface Board {
 
 export interface JobDetail {
   job: Job;
+  usage: AgentUse[];
   tasks: TaskNode[];
   artifacts: Artifact[];
   stagedActions: StagedAction[];
@@ -154,6 +185,8 @@ export const api = {
   reviewChoice: (id: string, choiceId: string, decision: "keep" | "change", instead?: string) =>
     request("POST", `/api/jobs/${id}/choices/${choiceId}`, { decision, instead }),
   decideAction: (id: string, decision: "approve" | "reject") => request("POST", `/api/staged-actions/${id}/${decision}`),
+  openPullRequest: (id: string) => request("POST", `/api/jobs/${id}/pull-request`),
+  setAllowance: (agent: string, allowance: Allowance) => request("PUT", `/api/agents/${encodeURIComponent(agent)}/allowance`, allowance),
   drill: () => request<DrillResult>("POST", "/api/drill/security"),
 };
 

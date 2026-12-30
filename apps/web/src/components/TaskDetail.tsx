@@ -1,7 +1,7 @@
 import { ChevronRight, FileText } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type BoardCard, type JobDetail } from "../api";
-import { duration, minutes, shortReason, Sign, SourceMark, Status, useAction, workedMs } from "../ui";
+import { clock, duration, minutes, shortReason, Sign, SourceMark, Status, useAction, tokens, workedMs } from "../ui";
 import { CardActions } from "./Card";
 import { Diff } from "./Diff";
 
@@ -15,7 +15,7 @@ const STEP: Record<string, { label: string; sign: "tonight" | "working" | "done"
   SKIPPED: { label: "Skipped", sign: "tonight" },
 };
 
-const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const STOPPED = { limit: "Stopped at the limit of its plan", allowance: "Stopped at your allowance", access: "Had no login or no credit" };
 
 /** The full record of one task, in its own tab. `version` changes when the board changes, which loads the record again. */
 export function TaskDetail({ card, now, version }: { card: BoardCard; now: number; version: number }) {
@@ -89,9 +89,34 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
                         <pre>{c.evidence}</pre>
                       </details>
                     ))}
+                    {reports.get(t.id)?.criticReview && (
+                      <details className="check">
+                        <summary>
+                          <Sign state={reports.get(t.id)!.criticReview!.verdict === "PASS" ? "done" : "failed"} /> Review by a second model, {reports.get(t.id)!.criticReview!.score} of 100
+                        </summary>
+                        <pre>{reports.get(t.id)!.criticReview!.findings.join("\n") || "No findings."}</pre>
+                      </details>
+                    )}
                     {!t.error && !t.outputSummary && !reports.get(t.id) && <p>No result yet.</p>}
                   </div>
                 </details>
+              ))}
+            </section>
+          )}
+
+          {detail && detail.usage.length > 0 && (
+            <section>
+              <h2>Agents</h2>
+              {detail.usage.map((u) => (
+                <p key={u.runId + u.agent} className="use-line">
+                  <SourceMark name={u.agent} />
+                  <span className="item-text">
+                    {u.agent} {u.stopped && <small>{STOPPED[u.stopped]}</small>}
+                  </span>
+                  <time>
+                    {tokens(u.tokens)} tokens{u.costUsd > 0 && `, $${u.costUsd.toFixed(2)}`}
+                  </time>
+                </p>
               ))}
             </section>
           )}

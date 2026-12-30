@@ -1,8 +1,8 @@
-import { X } from "lucide-react";
+import { ExternalLink, X } from "lucide-react";
 import { useState, type ComponentProps, type FormEvent } from "react";
 import { api, type BoardCard, type Choice, type Priority } from "../api";
 import { LineCount } from "./Diff";
-import { duration, isFailed, minutes, shortReason, startsNext, SourceMark, Spinner, useAction, workedMs } from "../ui";
+import { clock, duration, isFailed, minutes, shortReason, startsNext, SourceMark, Spinner, useAction, workedMs } from "../ui";
 
 const PRIORITY_LABEL: Record<Priority, string> = { high: "High priority", normal: "Normal priority", low: "Low priority" };
 
@@ -48,7 +48,7 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
         </p>
       )}
       {failed && card.note && <p className="card-note bad">{shortReason(card.note)}</p>}
-      {!failed && card.note && card.status !== "COMPLETED" && <p className="card-note">{shortReason(card.note)}</p>}
+      {!failed && card.note && card.status !== "COMPLETED" && <p className="card-note">{shortReason(card.note)}{card.waitsUntil && ` Continues at ${clock(card.waitsUntil)}.`}</p>}
       {card.simulatedAction && <p className="card-note">Simulated. Nothing was sent.</p>}
       {card.changes && card.changes.files.length > 0 && !working && (
         <p className="card-change">
@@ -79,7 +79,11 @@ export function CardActions({ card }: { card: BoardCard }) {
   // A choice comes first. The other decisions can depend on it.
   const action = choice ? undefined : card.actions[0];
 
-  if (!choice && !action && !canContinue && !waitsForPlan && !waitsForNight) return null;
+  const { pullRequest } = card;
+  // These files run on GitHub when the branch arrives there.
+  const changesWorkflows = card.canOpenPr && card.changes?.files.some((f) => f.path.startsWith(".github/"));
+
+  if (!choice && !action && !canContinue && !waitsForPlan && !waitsForNight && !card.canOpenPr && !pullRequest) return null;
   return (
     <div className="actions">
       {choice && <ChoiceReview jobId={card.id} choice={choice} busy={busy} run={run} />}
@@ -100,6 +104,21 @@ export function CardActions({ card }: { card: BoardCard }) {
             </button>
           </div>
         </>
+      )}
+      {changesWorkflows && <p className="decision">This change edits files in .github. They can run on GitHub when you open the pull request.</p>}
+      {card.canOpenPr && (
+        <div className="buttons">
+          <button type="button" className="button" disabled={busy} onClick={() => run(() => api.openPullRequest(card.id))}>
+            {busy ? "Pushing the branch…" : "Open draft PR"}
+          </button>
+        </div>
+      )}
+      {pullRequest && (
+        <div className="buttons">
+          <a className="button" href={pullRequest.url} target="_blank" rel="noreferrer">
+            {pullRequest.opened ? "See draft PR" : "Create PR on GitHub"} <ExternalLink size={12} />
+          </a>
+        </div>
       )}
       {(canContinue || waitsForPlan) && (
         <div className="buttons">

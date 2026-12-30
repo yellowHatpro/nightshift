@@ -1,11 +1,12 @@
-import { BookText, ChevronDown, FileText, PanelLeft, Play, Search, Settings2, SquareKanban } from "lucide-react";
+import { BookText, Bot, ChevronDown, FileText, PanelLeft, Play, Search, Settings2, SquareKanban } from "lucide-react";
 import { useState } from "react";
 import { api, type Board, type BoardCard, type BoardColumn, type Health } from "../api";
 import { cardsIn, COLUMNS, duration, MOD, Sign, signOf, SourceMark, startsNext, useAction, workedMs } from "../ui";
 
-export type Page = "tasks" | "files" | "memory";
+export type Page = "tasks" | "agents" | "files" | "memory";
 export const PAGES = [
   { key: "tasks", label: "Board", icon: SquareKanban },
+  { key: "agents", label: "Agents", icon: Bot },
   { key: "files", label: "Files", icon: FileText },
   { key: "memory", label: "Memory", icon: BookText },
 ] as const;

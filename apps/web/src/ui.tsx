@@ -85,6 +85,15 @@ export function duration(ms: number): string {
   return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
 }
 
+/** The local time, with the day when it is not today. */
+export function clock(iso: string): string {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return at.toDateString() === new Date().toDateString() ? time : `${time} on ${at.toLocaleDateString([], { weekday: "long" })}`;
+}
+
+export const tokens = (n: number) => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
+
 /** The first part of an error. The check details keep the full output. */
 export function shortReason(text: string): string {
   return /^Attempt \d+ failed verification: [^:\n]+/.exec(text)?.[0] ?? text.split("\n")[0]!;

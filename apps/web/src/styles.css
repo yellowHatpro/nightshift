@@ -295,6 +295,26 @@ summary::-webkit-details-marker { display: none; }
 .facts > * { display: flex; align-items: center; min-height: 28px; }
 .facts dt { color: var(--text-3); }
 
+/* Agents */
+.agents { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 24px; }
+.agent { display: grid; gap: 12px; max-width: 760px; padding: 14px 0 18px; border-top: 1px solid var(--line); }
+.agent header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 26px; }
+.agent header .state { margin-left: 6px; color: var(--text-2); white-space: normal; }
+.agent dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px 24px; }
+.agent dt { color: var(--text-3); font-size: 12px; }
+.agent dd { font-variant-numeric: tabular-nums; }
+.agents > .muted { max-width: 760px; padding-top: 14px; border-top: 1px solid var(--line); text-wrap: pretty; }
+.use { appearance: none; display: block; width: 100%; height: 4px; margin-top: 6px; border: 0; border-radius: 2px; background: var(--fill); overflow: hidden; }
+.use::-webkit-meter-inner-element { display: block; height: 4px; }
+.use::-webkit-meter-bar { height: 4px; border: 0; border-radius: 2px; background: var(--fill); }
+.use::-webkit-meter-optimum-value { border-radius: 2px; background: var(--text-2); }
+.use::-moz-meter-bar { border-radius: 2px; background: var(--text-2); }
+.use-line { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.morning { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 2px 16px 10px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+a.button { color: var(--text); text-decoration: none; }
+.card .actions a { pointer-events: auto; }
+.first code { padding: 6px 10px; border-radius: 7px; background: rgba(0, 0, 0, 0.22); color: var(--text); font-family: var(--mono); font-size: 12px; user-select: text; }
+
 /* First run */
 .first { margin: auto; display: grid; justify-items: center; gap: 8px; max-width: 440px; padding: 24px; color: var(--text-2); text-align: center; }
 .first h1 { color: var(--text); font-size: 15px; }
