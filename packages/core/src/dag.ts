@@ -103,14 +103,18 @@ export function getBlockedTasks(tasks: TaskNode[]): TaskNode[] {
 }
 
 /**
- * Evaluates Sprites-style endpoint allow/block policy (block rules take precedence).
+ * Evaluates the allow and block rules of a connector. Block rules take precedence.
+ * A rule is a path pattern, with an optional method in front: "POST /repos/…/pulls".
+ * An allow rule without a method permits reads only. A block rule without a method blocks every method.
  */
 export function isEndpointAllowed(
+  method: string,
   endpointPath: string,
   allowedEndpoints: string[],
   blockedEndpoints: string[],
 ): { allowed: boolean; reason: string } {
   const [pathOnly] = endpointPath.split(/[?#]/, 1);
+  const verb = method.toUpperCase();
   const normalized = pathOnly.startsWith("/") ? pathOnly : `/${pathOnly}`;
 
   // The server can resolve these forms to a different path than the one that the rules see.
@@ -119,7 +123,8 @@ export function isEndpointAllowed(
   }
 
   for (const pattern of blockedEndpoints) {
-    if (matchEndpointPattern(normalized, pattern)) {
+    const rule = parseRule(pattern);
+    if ((!rule.method || rule.method === verb) && matchEndpointPattern(normalized, rule.path)) {
       return { allowed: false, reason: `Blocked by policy rule "${pattern}"` };
     }
   }
@@ -129,12 +134,18 @@ export function isEndpointAllowed(
   }
 
   for (const pattern of allowedEndpoints) {
-    if (matchEndpointPattern(normalized, pattern)) {
+    const rule = parseRule(pattern);
+    if ((rule.method ?? "GET") === verb && matchEndpointPattern(normalized, rule.path)) {
       return { allowed: true, reason: `Matched allow rule "${pattern}"` };
     }
   }
 
-  return { allowed: false, reason: `Endpoint "${normalized}" did not match any allow rule` };
+  return { allowed: false, reason: `"${verb} ${normalized}" did not match any allow rule` };
+}
+
+function parseRule(rule: string): { method?: string; path: string } {
+  const [, method, path] = /^(?:([A-Za-z]+)\s+)?(.*)$/.exec(rule)!;
+  return { method: method?.toUpperCase(), path: path! };
 }
 
 function matchEndpointPattern(path: string, pattern: string): boolean {

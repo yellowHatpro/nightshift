@@ -64,7 +64,7 @@ test("End-to-end Nightshift engine executes 3 distinct workflows, checkpoint rol
     const worker = new WorkerClient(workerUrl, workerKey);
     const planner = new DagPlanner(connectors);
     const executor = new TaskExecutor(db, worker, connectors);
-    const verifier = new TaskVerifier(worker, connectors);
+    const verifier = new TaskVerifier(worker, connectors, async () => ({ ok: true, status: 200 }));
     const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker);
     const policy = new PolicyAndBriefingService(db, connectors);
 
@@ -136,7 +136,7 @@ test("End-to-end Nightshift engine executes 3 distinct workflows, checkpoint rol
     assert.equal(briefing.headline.pendingDecisions, 1); // Draft PR
 
     const approvedPr = await policy.decideStagedAction(engActions[0].id, "approve");
-    assert.equal(approvedPr.action.status, "APPROVED_EXECUTED");
+    assert.equal(approvedPr.action.status, "SIMULATED");
 
     const briefingAfter = policy.buildMorningBriefing();
     assert.equal(briefingAfter.headline.pendingDecisions, 0);

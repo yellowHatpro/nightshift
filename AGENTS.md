@@ -266,9 +266,6 @@ Remove an item when its fix and regression test land.
 **Reliability**
 - When two steps of one task run at the same time, a retry starts without a rollback, because the steps share one folder.
 - When other tasks are active, a rollback restores only the folder of the failed task. Changes outside that folder stay.
-- Verification passes unreachable URLs, and passes when the live critic call fails (`apps/ctrl/src/verifier.ts`).
-- `tests/mcp-cli.test.mjs` depends on the network, because it checks links.
-- The time limit is checked only between steps, so one long step can pass it.
 
 **Function**
 - The tests of a repository task run on the user's computer, outside the sandbox of the agent. They must also run on the worker Sprite.
@@ -278,9 +275,7 @@ Remove an item when its fix and regression test land.
 - A repository task ends with a tested branch. It does not prepare a draft PR yet.
 - A connected runner polls every few seconds, so it keeps the control Sprite awake.
 - Without an LLM key, jobs without a repository write prepared sample content. Those engineering jobs always "fix" the same sample `src/retry.mjs`.
-- Simulated connector calls are recorded as `APPROVED_EXECUTED`. The board shows them as simulated.
 - Fixed workflows live in `planner.ts` and `agent-loop.ts`, which conflicts with rule 4.1.
-- CLI runs record a fixed cost of $0.04 instead of real usage.
 
 ---
 

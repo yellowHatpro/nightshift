@@ -21,6 +21,8 @@ export interface TaskExecutionContext {
   previousFailureFeedback?: string;
   upstreamArtifacts: Artifact[];
   memories: MemoryRecord[];
+  /** The time in milliseconds at which the job must stop. */
+  deadline: number;
 }
 
 export interface TaskExecutionResult {
@@ -30,6 +32,13 @@ export interface TaskExecutionResult {
   artifacts: Artifact[];
   stagedActions: StagedAction[];
   memoriesCreated: MemoryRecord[];
+}
+
+/** The time for one call, so that it ends at the limit of the job. */
+function timeLeft(deadline: number, atMostMs: number): number {
+  const left = deadline - Date.now();
+  if (left <= 0) throw new Error("The time limit of the task passed");
+  return Math.min(left, atMostMs);
 }
 
 /** A choice that the agent made without the user, so the user can review it later. */
@@ -80,7 +89,7 @@ export class TaskExecutor {
         .filter(Boolean)
         .join("\n\n");
 
-      const cliRes = await this.worker.runCli(job.id, task.runtime, cliPrompt, 120_000);
+      const cliRes = await this.worker.runCli(job.id, task.runtime, cliPrompt, timeLeft(ctx.deadline, 120_000));
       if (cliRes.available && cliRes.exitCode === 0) {
         this.db.appendEvent({
           jobId: job.id,
@@ -109,7 +118,8 @@ export class TaskExecutor {
         }
         return {
           summary: cliRes.stdout.slice(0, 500) || `Completed via ${cliRes.binary}`,
-          costUsd: 0.04,
+          // These programs do not report a cost.
+          costUsd: 0,
           runtimeUsed: task.runtime,
           artifacts,
           stagedActions: [],
@@ -198,6 +208,7 @@ export class TaskExecutor {
       const llm = await this.connectors.chatCompletion(messages, {
         model: task.model ?? capability.defaultModel,
         grants: job.allowedConnectors,
+        timeoutMs: timeLeft(ctx.deadline, 90_000),
       });
       totalCost += llm.estimatedCostUsd;
       messages.push({ role: "assistant", content: llm.content });
@@ -223,7 +234,7 @@ export class TaskExecutor {
       let toolOutput: unknown;
       try {
         if (tool === "exec_shell") {
-          toolOutput = await this.worker.exec(job.id, String(call.command ?? ""));
+          toolOutput = await this.worker.exec(job.id, String(call.command ?? ""), undefined, timeLeft(ctx.deadline, 60_000));
         } else if (tool === "write_file") {
           const p = String(call.path ?? "artifacts/output.md");
           const c = String(call.content ?? "");

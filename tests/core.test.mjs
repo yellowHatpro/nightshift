@@ -111,21 +111,29 @@ test("validatePlanDag rejects dependency cycles and maxTasks overflow", () => {
 test("Sprites connector endpoint policy enforces deny-by-default and block-precedence", () => {
   // Block rules must override broad allow rules
   const mergeCheck = isEndpointAllowed(
+    "PUT",
     "/repos/acme/app/pulls/14/merge",
-    ["/repos/acme/app/*"],
+    ["PUT /repos/acme/app/*"],
     ["/repos/*/pulls/*/merge", "/admin/*"],
   );
   assert.equal(mergeCheck.allowed, false);
 
   const draftPrCheck = isEndpointAllowed(
+    "POST",
     "/repos/acme/app/pulls",
-    ["/repos/acme/app/*"],
+    ["POST /repos/acme/app/*"],
     ["/repos/*/pulls/*/merge", "/admin/*"],
   );
   assert.equal(draftPrCheck.allowed, true);
 
+  // A rule permits its own method only. Without a method, it permits reads only.
+  const ok = (method, rules) => isEndpointAllowed(method, "/repos/acme/app/pulls", rules, []).allowed;
+  assert.deepEqual([ok("GET", ["/repos/*"]), ok("POST", ["/repos/*"]), ok("DELETE", ["/repos/*"])], [true, false, false]);
+  assert.deepEqual([ok("post", ["POST /repos/*"]), ok("GET", ["POST /repos/*"]), ok("PATCH", ["POST /repos/*"])], [true, false, false]);
+  assert.equal(isEndpointAllowed("GET", "/repos/a", ["GET /*"], ["DELETE /*"]).allowed, true);
+
   // Empty allow list is deny-by-default
-  const defaultDeny = isEndpointAllowed("/chat/completions", [], []);
+  const defaultDeny = isEndpointAllowed("POST", "/chat/completions", [], []);
   assert.equal(defaultDeny.allowed, false);
 });
 

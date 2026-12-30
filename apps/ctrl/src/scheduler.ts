@@ -22,13 +22,13 @@ import type { TaskVerifier } from "./verifier.js";
 import type { WorkerClient } from "./worker-client.js";
 
 const DEFAULT_GRANTS: ConnectorGrant[] = [
-  { connector: "openrouter", allowedEndpoints: ["/chat/*"], blockedEndpoints: [] },
+  { connector: "openrouter", allowedEndpoints: ["POST /chat/*"], blockedEndpoints: [] },
   {
     connector: "github",
-    allowedEndpoints: ["/repos/*/pulls", "/repos/*/issues*", "/repos/*/contents/*"],
+    allowedEndpoints: ["GET /repos/*/pulls", "POST /repos/*/pulls", "GET /repos/*/issues*", "GET /repos/*/contents/*"],
     blockedEndpoints: ["/repos/*/merges*", "/repos/*/pulls/*/merge", "/admin/*"],
   },
-  { connector: "search", allowedEndpoints: ["/search*"], blockedEndpoints: [] },
+  { connector: "search", allowedEndpoints: ["POST /search*"], blockedEndpoints: [] },
 ];
 
 const COLUMN_TITLE: Record<BoardColumn, string> = {
@@ -363,6 +363,7 @@ export class JobScheduler {
 
   /** Puts interrupted work back in the queue, for example after the Sprite restarted. */
   recoverInterruptedJobs(): void {
+    this.db.failInterruptedActions();
     for (const job of this.db.listJobsByStatus(["PLANNING", "RUNNING", "VERIFYING"])) {
       const recoveries = this.db.listEventsForJob(job.id, 5000).filter((e) => e.type === "job.recovered").length;
       if (recoveries >= MAX_RECOVERIES) {
@@ -531,7 +532,7 @@ export class JobScheduler {
       status: "RUNNING",
       startedAt: this.db.getJob(jobId)?.startedAt ?? new Date().toISOString(),
     });
-    const startMs = Date.now();
+    const deadline = Date.now() + this.db.getJob(jobId)!.constraints.maxDurationSec * 1000;
     let outOfTime = false;
 
     // Ensure Worker Sprite is healthy before starting
@@ -578,7 +579,7 @@ export class JobScheduler {
         }
         break;
       }
-      if ((Date.now() - startMs) / 1000 >= job.constraints.maxDurationSec) {
+      if (Date.now() >= deadline) {
         outOfTime = true;
         this.db.appendEvent({
           jobId,
@@ -600,7 +601,7 @@ export class JobScheduler {
         });
       }
 
-      await Promise.all(batch.map((t) => this.runSingleTaskWithRetry(jobId, t.id, batch.length > 1)));
+      await Promise.all(batch.map((t) => this.runSingleTaskWithRetry(jobId, t.id, batch.length > 1, deadline)));
     }
 
     const finalTasks = this.db.listTasksForJob(jobId);
@@ -668,7 +669,7 @@ export class JobScheduler {
     }
   }
 
-  private async runSingleTaskWithRetry(jobId: string, taskId: string, parallelStep: boolean): Promise<void> {
+  private async runSingleTaskWithRetry(jobId: string, taskId: string, parallelStep: boolean, deadline: number): Promise<void> {
     const job = this.db.getJob(jobId)!;
     const task = this.db.getTask(taskId)!;
     const capability = this.capabilities.get(task.capabilityId) ?? this.capabilities.list()[0];
@@ -722,6 +723,7 @@ export class JobScheduler {
           previousFailureFeedback: previousFeedback,
           upstreamArtifacts,
           memories,
+          deadline,
         });
 
         // Update job & task spend
@@ -768,6 +770,7 @@ export class JobScheduler {
         const failedChecks = report.deterministicChecks
           .filter((c) => !c.passed)
           .map((c) => `${c.name}: ${c.evidence}`)
+          .concat(report.criticReview?.verdict === "PASS" ? [] : (report.criticReview?.findings ?? []))
           .join(" | ");
         previousFeedback = `Attempt ${attempt} failed verification: ${failedChecks}`;
 
@@ -779,6 +782,11 @@ export class JobScheduler {
           message: previousFeedback,
         });
       } catch (err) {
+        if (Date.now() >= deadline) {
+          // The job stops at its limit. This step starts again when the user gives it more time.
+          this.db.updateTask(taskId, { status: "PENDING" });
+          return;
+        }
         previousFeedback = err instanceof Error ? err.message : String(err);
         this.db.appendEvent({
           jobId,

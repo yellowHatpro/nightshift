@@ -477,6 +477,19 @@ export class NightshiftDB {
       );
   }
 
+  /** Takes an action that waits for approval. Returns false when another request took it first. */
+  claimStagedAction(id: string): boolean {
+    const res = this.db.prepare("UPDATE staged_actions SET status = 'EXECUTING' WHERE id = ? AND status = 'PENDING_APPROVAL'").run(id);
+    return Number(res.changes) === 1;
+  }
+
+  /** After a restart, no one knows if these actions reached their target. */
+  failInterruptedActions(): void {
+    this.db
+      .prepare("UPDATE staged_actions SET status = 'FAILED', execution_result = ? WHERE status = 'EXECUTING'")
+      .run("Nightshift stopped during this action. Look at the target before you try again.");
+  }
+
   updateStagedAction(
     id: string,
     status: StagedAction["status"],

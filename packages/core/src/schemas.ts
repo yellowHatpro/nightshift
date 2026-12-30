@@ -68,7 +68,8 @@ export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
 export const ConnectorGrantSchema = z.object({
   connector: z.enum(["openrouter", "github", "search", "box", "pinecone", "deepgram"]),
-  allowedEndpoints: z.array(z.string()).default(["/*"]),
+  /** For example "GET /repos/owner/name/issues". A rule without a method permits reads only. */
+  allowedEndpoints: z.array(z.string()).default([]),
   blockedEndpoints: z.array(z.string()).default([]),
 });
 export type ConnectorGrant = z.infer<typeof ConnectorGrantSchema>;
@@ -287,7 +288,7 @@ export const StagedActionSchema = z.object({
   method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
   endpoint: z.string(),
   payloadPreview: z.record(z.unknown()),
-  status: z.enum(["PENDING_APPROVAL", "APPROVED_EXECUTED", "REJECTED", "FAILED"]),
+  status: z.enum(["PENDING_APPROVAL", "EXECUTING", "APPROVED_EXECUTED", "SIMULATED", "REJECTED", "FAILED"]),
   executionResult: z.string().optional(),
   createdAt: z.string(),
   decidedAt: z.string().optional(),

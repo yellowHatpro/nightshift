@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { BOARD_COLUMNS, CreateJobInputSchema, PrioritySchema, RunResultSchema, RunnerPollSchema, jobBranch, type JobEvent } from "@nightshift/core";
-import { Hono } from "hono";
+import { BOARD_COLUMNS, CreateJobInputSchema, PrioritySchema, RunResultSchema, RunnerPollSchema, jobBranch, type ConnectorGrant, type JobEvent } from "@nightshift/core";
+import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
+import { z } from "zod";
 import { buildBoard } from "./board.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftConfig } from "./config.js";
@@ -25,6 +28,32 @@ export interface ApiDeps {
   worker: WorkerClient;
   broker: RunnerBroker;
 }
+
+interface Issue {
+  number: number;
+  title: string;
+  body?: string | null;
+  html_url: string;
+}
+
+const GitHubIssueEventSchema = z.object({
+  action: z.literal("labeled"),
+  label: z.object({ name: z.string() }),
+  issue: z.object({ number: z.number(), title: z.string(), body: z.string().nullish(), html_url: z.string() }),
+  repository: z.object({ full_name: z.string() }),
+});
+
+const issueTask = (repo: string, issue: Issue) => ({
+  title: `#${issue.number} ${issue.title}`.slice(0, 140),
+  objective: `Fix this issue in ${repo}.\n\n${issue.title}\n\n${issue.body ?? ""}`.slice(0, 8000),
+  context: issue.html_url,
+  domainHint: "engineering",
+  source: "GitHub",
+});
+
+/** Wrong passwords that one client can send in one minute. */
+const MAX_WRONG = 10;
+const MAX_BODY = 12 * 1024 * 1024;
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -55,6 +84,27 @@ export function createApiApp(deps: ApiDeps): Hono {
     }
   };
 
+  /** The proxy of Fly.io sets this header. Without the proxy, use the address of the connection. */
+  const getClient = (c: Context): string =>
+    (isRunningOnSprite() && c.req.header("fly-client-ip")) ||
+    (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress ||
+    "unknown";
+  const wrong = new Map<string, number[]>();
+
+  app.use("*", secureHeaders({
+    contentSecurityPolicy: {
+      defaultSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", "data:"],
+      objectSrc: ["'none'"],
+      baseUri: ["'none'"],
+      frameAncestors: ["'none'"],
+    },
+    xFrameOptions: "DENY",
+    strictTransportSecurity: false,
+  }));
+  app.use("/api/*", bodyLimit({ maxSize: MAX_BODY, onError: (c) => c.json({ error: "The request is too large" }, 413) }));
+
   // One gate for every API route, so a new route is protected by default.
   app.use("/api/*", async (c, next) => {
     const isRead = c.req.method === "GET" || c.req.method === "HEAD";
@@ -76,8 +126,20 @@ export function createApiApp(deps: ApiDeps): Hono {
       return c.json({ error: "Open this address with 127.0.0.1 or localhost" }, 403);
     }
 
+    if (open) return next();
+
     const token = (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-    if (open || sameSecret(token, config.password)) return next();
+    const client = getClient(c);
+    const recent = (wrong.get(client) ?? []).filter((at) => at > Date.now() - 60_000);
+    if (token && recent.length >= MAX_WRONG) return c.json({ error: "Too many wrong passwords. Wait one minute." }, 429);
+    if (sameSecret(token, config.password)) {
+      wrong.delete(client);
+      return next();
+    }
+    if (token) {
+      if (wrong.size > 1000) wrong.clear();
+      wrong.set(client, [...recent, Date.now()]);
+    }
     return c.json({ error: "Enter the Nightshift password to continue" }, 401);
   });
 
@@ -172,7 +234,7 @@ export function createApiApp(deps: ApiDeps): Hono {
       return c.json({ error: "Enter the repository as owner/name" }, 400);
     }
     const res = await connectors.callConnector("github", "GET", `/repos/${repo}/issues?state=open&per_page=30`, undefined, [
-      { connector: "github", allowedEndpoints: ["/repos/*/issues"], blockedEndpoints: [] },
+      { connector: "github", allowedEndpoints: ["GET /repos/*/issues"], blockedEndpoints: [] },
     ]);
     if (res.mode === "simulated") {
       return c.json({ error: "Set up the GitHub connector first. See the README." }, 409);
@@ -182,15 +244,11 @@ export function createApiApp(deps: ApiDeps): Hono {
     }
     const known = new Set(db.listJobs(500).map((j) => j.context));
     const issues = (
-      res.data as Array<{ number: number; title: string; body?: string | null; html_url: string; pull_request?: unknown }>
+      res.data as Array<Issue & { pull_request?: unknown }>
     ).filter((i) => !i.pull_request && !known.has(i.html_url));
     for (const issue of issues) {
       scheduler.createAndDispatchJob({
-        title: `#${issue.number} ${issue.title}`.slice(0, 140),
-        objective: `Fix this issue in ${repo}.\n\n${issue.title}\n\n${issue.body ?? ""}`.slice(0, 8000),
-        context: issue.html_url,
-        domainHint: "engineering",
-        source: "GitHub",
+        ...issueTask(repo, issue),
         hold: true,
       });
     }
@@ -385,23 +443,22 @@ export function createApiApp(deps: ApiDeps): Hono {
     return c.json({ schedule }, 201);
   });
 
-  // Event-triggered webhook (e.g. GitHub Issue labeled "nightshift")
+  // GitHub calls this when an issue gets the "nightshift" label. The task waits on the board,
+  // because other people can write the text of an issue.
   app.post("/api/webhooks/github", async (c) => {
-    const secret = c.req.header("x-nightshift-webhook-secret") ?? "";
-    if (!sameSecret(secret, config.webhookSecret)) {
-      return c.json({ error: "Invalid webhook secret" }, 401);
+    const body = await c.req.text();
+    const signature = `sha256=${crypto.createHmac("sha256", config.webhookSecret).update(body).digest("hex")}`;
+    if (!config.webhookSecret || !sameSecret(c.req.header("x-hub-signature-256") ?? "", signature)) {
+      return c.json({ error: "The signature is not correct" }, 401);
     }
-    const payload = (await c.req.json()) as {
-      action?: string;
-      issue?: { number?: number; title?: string; body?: string; html_url?: string };
-      repository?: { full_name?: string };
-    };
-    const title = payload.issue?.title ?? "GitHub Webhook Engineering Task";
+    const event = GitHubIssueEventSchema.safeParse(JSON.parse(body));
+    if (!event.success || event.data.label.name.toLowerCase() !== "nightshift") return c.json({ accepted: false });
+    const { issue, repository } = event.data;
+    if (db.listJobs(500).some((j) => j.context === issue.html_url)) return c.json({ accepted: false });
     const { job } = scheduler.createAndDispatchJob({
-      title: `GitHub #${payload.issue?.number ?? "event"}: ${title}`,
-      objective: `${payload.issue?.body ?? title}\nRepository: ${payload.repository?.full_name ?? "unknown"}`,
-      domainHint: "engineering",
+      ...issueTask(repository.full_name, issue),
       trigger: { type: "webhook", webhookSource: "github" },
+      hold: true,
     });
     return c.json({ accepted: true, jobId: job.id }, 202);
   });
@@ -414,20 +471,15 @@ export function createApiApp(deps: ApiDeps): Hono {
     }
     const workerDrill = await worker.runSecurityDrill();
     // Prove connector policy hard-blocks unauthorized merge & admin endpoints even on ctrl
-    const blockedMerge = connectors.checkPolicy("github", "/repos/acme/app/pulls/42/merge", [
+    const rules: ConnectorGrant[] = [
       {
         connector: "github",
-        allowedEndpoints: ["/repos/acme/app/pulls"],
+        allowedEndpoints: ["POST /repos/acme/app/pulls"],
         blockedEndpoints: ["/repos/*/pulls/*/merge", "/admin/*"],
       },
-    ]);
-    const allowedDraftPr = connectors.checkPolicy("github", "/repos/acme/app/pulls", [
-      {
-        connector: "github",
-        allowedEndpoints: ["/repos/acme/app/pulls"],
-        blockedEndpoints: ["/repos/*/pulls/*/merge", "/admin/*"],
-      },
-    ]);
+    ];
+    const blockedMerge = connectors.checkPolicy("github", "PUT", "/repos/acme/app/pulls/42/merge", rules);
+    const allowedDraftPr = connectors.checkPolicy("github", "POST", "/repos/acme/app/pulls", rules);
     return c.json({
       ok: true,
       workerDrill,

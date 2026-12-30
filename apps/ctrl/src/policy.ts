@@ -43,8 +43,9 @@ export class PolicyAndBriefingService {
     if (!action) {
       throw new Error(`Staged action not found: ${actionId}`);
     }
-    if (action.status !== "PENDING_APPROVAL") {
-      throw new Error(`Staged action already decided (${action.status})`);
+    // Two fast clicks must not send the action twice.
+    if (!this.db.claimStagedAction(actionId)) {
+      throw new Error("This action was already decided");
     }
 
     const job = this.db.getJob(action.jobId);
@@ -65,13 +66,15 @@ export class PolicyAndBriefingService {
     }
 
     // Re-check Job-scoped Connector Access Policy before executing!
-    const result = await this.connectors.callConnector(
-      action.connector,
-      action.method,
-      action.endpoint,
-      action.payloadPreview,
-      job.allowedConnectors,
-    );
+    const result = await this.connectors
+      .callConnector(action.connector, action.method, action.endpoint, action.payloadPreview, job.allowedConnectors)
+      .catch((err: Error) => ({
+        ok: false,
+        status: 0,
+        mode: "direct_token" as const,
+        data: undefined,
+        policyReason: `No answer (${err.message}). Look at ${action.connector} before you try again, because the action can be complete.`,
+      }));
 
     if (!result.ok) {
       const updated = this.db.updateStagedAction(
@@ -90,13 +93,14 @@ export class PolicyAndBriefingService {
     }
 
     const summary = JSON.stringify({ mode: result.mode, status: result.status, data: result.data }).slice(0, 1200);
-    const updated = this.db.updateStagedAction(actionId, "APPROVED_EXECUTED", summary)!;
+    const simulated = result.mode === "simulated";
+    const updated = this.db.updateStagedAction(actionId, simulated ? "SIMULATED" : "APPROVED_EXECUTED", summary)!;
     this.db.appendEvent({
       jobId: job.id,
       taskId: action.taskId,
       level: "success",
       type: "staged_action.executed",
-      message: `Approved & executed "${action.title}" via ${action.connector} (${result.mode})`,
+      message: simulated ? `Approved "${action.title}". This was a simulation, so nothing was sent.` : `Approved "${action.title}" and sent it to ${action.connector}.`,
     });
     return { action: updated, connectorResponse: result.data };
   }

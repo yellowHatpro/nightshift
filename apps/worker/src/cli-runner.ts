@@ -45,6 +45,15 @@ export function detectLeakedSecretsInEnv(): string[] {
   return forbidden.filter((k) => Boolean(process.env[k] && process.env[k]!.trim().length > 0));
 }
 
+/** Stops a command and all its child processes. A child that keeps the output open would block the answer. */
+function killGroup(pid: number | undefined): void {
+  try {
+    if (pid) process.kill(-pid, "SIGKILL");
+  } catch {
+    // The group already ended.
+  }
+}
+
 export interface ExecResult {
   exitCode: number;
   stdout: string;
@@ -65,6 +74,7 @@ export function runShellCommand(
       cwd,
       env: sanitizedEnv(),
       stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
 
     let stdout = "";
@@ -73,7 +83,7 @@ export function runShellCommand(
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      killGroup(child.pid);
     }, timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer) => {
@@ -83,6 +93,8 @@ export function runShellCommand(
       if (stderr.length < maxBytes) stderr += chunk.toString("utf8").slice(0, maxBytes - stderr.length);
     });
 
+    // A command must not leave a server behind.
+    child.on("exit", () => setTimeout(() => killGroup(child.pid), 200));
     child.on("close", (code) => {
       clearTimeout(timer);
       resolve({
@@ -154,6 +166,7 @@ export async function runPreinstalledCli(
       cwd,
       env: sanitizedEnv(),
       stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
 
     let stdout = "";
@@ -162,7 +175,7 @@ export async function runPreinstalledCli(
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGKILL");
+      killGroup(child.pid);
     }, timeoutMs);
 
     child.stdout.on("data", (c: Buffer) => {

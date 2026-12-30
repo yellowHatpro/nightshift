@@ -148,9 +148,7 @@ export function buildBoard(
         easyToUndo: isEasyToUndo(a),
         target: `${a.connector} ${a.method} ${a.endpoint}`,
       })),
-      simulatedAction: actions.some(
-        (a) => a.status === "APPROVED_EXECUTED" && (a.executionResult ?? "").startsWith('{"mode":"simulated"'),
-      ),
+      simulatedAction: actions.some((a) => a.status === "SIMULATED"),
     });
   }
 

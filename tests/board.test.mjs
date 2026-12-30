@@ -168,7 +168,7 @@ test("work continues after a restart", async () => {
 test("endpoint rules see the normal path", () => {
   const allow = ["/repos/*/pulls", "/repos/*/issues*", "/repos/*/contents/*"];
   const block = ["/repos/*/pulls/*/merge"];
-  const ok = (p) => isEndpointAllowed(p, allow, block).allowed;
+  const ok = (p) => isEndpointAllowed("GET", p, allow, block).allowed;
   assert.equal(ok("/repos/acme/app/issues?state=open"), true);
   assert.equal(ok("/repos/acme/app/contents/README.md"), true);
   assert.equal(ok("/repos/acme/app/issues/../pulls/1/merge?x=1"), false);
@@ -199,6 +199,15 @@ test("the API needs the password on a Sprite and refuses other websites", async 
   assert.equal((await call(sprite, "/api/demo/run-nightshift-batch", "POST")).status, 401);
   assert.equal((await call(sprite, "/api/webhooks/github", "POST", {}, "{}")).status, 401);
 
+  const board = await call(sprite, "/api/board", "GET", auth);
+  assert.match(board.headers.get("content-security-policy"), /default-src 'self'/);
+
+  // Many wrong passwords block the client for a short time, also with the correct password.
+  const guarded = make({ publicDemo: false, publicView: false });
+  const wrong = { authorization: "Bearer wrong-password-123" };
+  for (let i = 0; i < 10; i += 1) assert.equal((await call(guarded, "/api/board", "GET", wrong)).status, 401);
+  assert.equal((await call(guarded, "/api/board", "GET", auth)).status, 429);
+
   const shared = make({ publicDemo: false, publicView: true });
   assert.equal((await call(shared, "/api/board")).status, 200);
   assert.equal((await call(shared, "/api/night/start", "POST")).status, 401);
@@ -216,9 +225,9 @@ test("the API needs the password on a Sprite and refuses other websites", async 
   assert.equal((await review({ decision: "change" })).status, 400);
   assert.equal((await review({ decision: "change", instead: "Use 50" })).status, 200);
   assert.equal((await review({ decision: "keep" })).status, 409);
-  const board = buildBoard(db);
-  assert.equal(board.cards.find((c) => c.id === job.id).column, "done");
-  assert.equal(board.cards.find((c) => c.title === "Change: choice").column, "tonight");
+  const after = buildBoard(db);
+  assert.equal(after.cards.find((c) => c.id === job.id).column, "done");
+  assert.equal(after.cards.find((c) => c.title === "Change: choice").column, "tonight");
 });
 
 test("approving a plan while the worker is offline fails the job, not the process", async () => {

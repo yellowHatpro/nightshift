@@ -106,9 +106,10 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
         arguments: {
           jobs: [
             {
-              title: "Overnight Sandbox Comparison",
-              objective: "Compare cloud agent sandboxes on checkpoints and pricing.",
-              domainHint: "research",
+              // The checks of this workflow need no network.
+              title: "Fix the retry bug",
+              objective: "Fix the off-by-one retry bug, and pass all unit tests.",
+              domainHint: "engineering",
             },
           ],
         },
@@ -130,7 +131,7 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
       method: "tools/call",
       params: { name: "nightshift_start_night", arguments: {} },
     });
-    for (let i = 0; i < 300 && (await readBoard()).counts.done === 0; i += 1) {
+    for (let i = 0; i < 300 && !(await readBoard()).cards[0].completedAt; i += 1) {
       await new Promise((r) => setTimeout(r, 100));
     }
 
@@ -151,7 +152,7 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
       { env: { ...process.env, NIGHTSHIFT_URL: ctrlUrl } },
     );
     const boardJson = JSON.parse(boardOut);
-    assert.ok(boardJson.Done.length >= 1);
+    assert.equal(Object.values(boardJson).flat().length, 1);
   } finally {
     mcp.kill("SIGTERM");
     ctrl.kill("SIGTERM");

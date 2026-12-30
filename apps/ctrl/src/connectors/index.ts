@@ -69,6 +69,7 @@ export class ConnectorGateway {
 
   checkPolicy(
     connector: string,
+    method: string,
     endpointPath: string,
     grants: ConnectorGrant[],
   ): { allowed: boolean; reason: string } {
@@ -79,14 +80,14 @@ export class ConnectorGateway {
         reason: `Deny-by-default: connector "${connector}" is not granted to this job`,
       };
     }
-    return isEndpointAllowed(endpointPath, grant.allowedEndpoints, grant.blockedEndpoints);
+    return isEndpointAllowed(method, endpointPath, grant.allowedEndpoints, grant.blockedEndpoints);
   }
 
   async chatCompletion(
     messages: ChatMessage[],
-    options: { model?: string; temperature?: number; grants: ConnectorGrant[] },
+    options: { model?: string; temperature?: number; grants: ConnectorGrant[]; timeoutMs?: number },
   ): Promise<LlmResult> {
-    const policy = this.checkPolicy("openrouter", "/chat/completions", options.grants);
+    const policy = this.checkPolicy("openrouter", "POST", "/chat/completions", options.grants);
     if (!policy.allowed) {
       throw new Error(`OpenRouter connector blocked: ${policy.reason}`);
     }
@@ -121,7 +122,7 @@ export class ConnectorGateway {
         messages,
         temperature: options.temperature ?? 0.2,
       }),
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout(options.timeoutMs ?? 90_000),
     });
 
     if (!res.ok) {
@@ -155,7 +156,7 @@ export class ConnectorGateway {
     payload: unknown,
     grants: ConnectorGrant[],
   ): Promise<ConnectorCallResult> {
-    const policy = this.checkPolicy(connector, endpointPath, grants);
+    const policy = this.checkPolicy(connector, method, endpointPath, grants);
     if (!policy.allowed) {
       return {
         ok: false,

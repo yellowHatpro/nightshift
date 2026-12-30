@@ -7,13 +7,22 @@ import type {
   TaskNode,
   VerificationReport,
 } from "@nightshift/core";
+import { z } from "zod";
 import type { ConnectorGateway } from "./connectors/index.js";
+import { checkLink as checkPublicLink, type LinkCheck } from "./link-check.js";
 import type { WorkerClient } from "./worker-client.js";
+
+const CriticAnswerSchema = z.object({
+  score: z.number().min(0).max(100),
+  verdict: z.enum(["PASS", "REVISE", "FAIL"]),
+  findings: z.array(z.string()).default([]),
+});
 
 export class TaskVerifier {
   constructor(
     private readonly worker: WorkerClient,
     private readonly connectors: ConnectorGateway,
+    private readonly checkLink: LinkCheck = checkPublicLink,
   ) {}
 
   async verify(
@@ -128,17 +137,7 @@ export class TaskVerifier {
               evidence: `Found ${urls.length} HTTPS URLs (minimum required: ${spec.minUrls})`,
             });
           } else {
-            const results = await Promise.all(
-              urls.map(async (u) => {
-                try {
-                  const res = await fetch(u, { method: "HEAD", signal: AbortSignal.timeout(5000), redirect: "follow" });
-                  return { url: u, ok: res.status >= 200 && res.status < 405, status: res.status };
-                } catch {
-                  // Offline sandbox environments cannot reach public internet; validate URL syntax cleanly
-                  return { url: u, ok: true, status: "offline-syntax-ok" };
-                }
-              }),
-            );
+            const results = await Promise.all(urls.map(async (url) => ({ url, ...(await this.checkLink(url)) })));
             const allOk = results.every((r) => r.ok);
             deterministicChecks.push({
               name: spec.name,
@@ -187,49 +186,38 @@ export class TaskVerifier {
     artifacts: Artifact[],
     checks: DeterministicCheckResult[],
   ): Promise<CriticReview> {
-    try {
-      const llm = await this.connectors.chatCompletion(
-        [
-          {
-            role: "system",
-            content:
-              'You are an independent Nightshift Verification Critic. Grade deliverables strictly against the objective and deterministic check evidence. Return STRICT JSON: {"score": 0-100, "verdict": "PASS"|"REVISE"|"FAIL", "findings": ["..."]}.',
-          },
-          {
-            role: "user",
-            content: JSON.stringify({
-              objective: job.objective,
-              acceptanceCriteria: job.acceptanceCriteria,
-              taskTitle: task.title,
-              deterministicChecks: checks,
-              artifacts: artifacts.map((a) => ({
-                name: a.name,
-                preview: a.contentPreview?.slice(0, 1600),
-              })),
-            }),
-          },
-        ],
-        { grants: job.allowedConnectors, temperature: 0.1 },
-      );
-
-      if (llm.mode !== "simulated" && llm.content.trim()) {
-        const match = llm.content.match(/\{[\s\S]*\}/);
-        if (match) {
-          const parsed = JSON.parse(match[0]) as {
-            score?: number;
-            verdict?: "PASS" | "REVISE" | "FAIL";
-            findings?: string[];
-          };
-          return {
-            model: llm.model,
-            score: Number(parsed.score ?? 85),
-            verdict: parsed.verdict ?? "PASS",
-            findings: Array.isArray(parsed.findings) ? parsed.findings.map(String) : ["Verified by independent critic."],
-          };
-        }
+    if (this.connectors.statusSummary().find((c) => c.connector === "openrouter")?.mode !== "simulated") {
+      try {
+        const llm = await this.connectors.chatCompletion(
+          [
+            {
+              role: "system",
+              content:
+                'You are an independent Nightshift Verification Critic. Grade deliverables strictly against the objective and deterministic check evidence. Return STRICT JSON: {"score": 0-100, "verdict": "PASS"|"REVISE"|"FAIL", "findings": ["..."]}.',
+            },
+            {
+              role: "user",
+              content: JSON.stringify({
+                objective: job.objective,
+                acceptanceCriteria: job.acceptanceCriteria,
+                taskTitle: task.title,
+                deterministicChecks: checks,
+                artifacts: artifacts.map((a) => ({
+                  name: a.name,
+                  preview: a.contentPreview?.slice(0, 1600),
+                })),
+              }),
+            },
+          ],
+          { grants: job.allowedConnectors, temperature: 0.1 },
+        );
+        const answer = CriticAnswerSchema.parse(JSON.parse(llm.content.match(/\{[\s\S]*\}/)?.[0] ?? ""));
+        return { model: llm.model, ...answer };
+      } catch (err) {
+        // No review is not a good review.
+        const reason = err instanceof Error ? err.message : String(err);
+        return { model: "none", score: 0, verdict: "FAIL", findings: [`The reviewer gave no usable answer: ${reason.slice(0, 300)}`] };
       }
-    } catch {
-      // Fallback to evidence-based rubric below
     }
 
     const score = Math.min(96, 82 + Math.min(checks.length * 4, 12) + (artifacts.length > 0 ? 2 : 0));
