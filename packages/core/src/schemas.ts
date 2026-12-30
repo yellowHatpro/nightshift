@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ChangeSetSchema, REPOSITORY_NAME } from "./runner.js";
+import { ChangeSetSchema, PullRequestSchema, REPOSITORY_NAME } from "./runner.js";
 
 export const RiskLevelSchema = z.enum([
   "READ_ONLY",
@@ -193,6 +193,8 @@ export const JobSchema = z.object({
   agent: z.string().optional(),
   /** What the last run changed in the repository. */
   changes: ChangeSetSchema.optional(),
+  /** The pull request that the user asked for. */
+  pullRequest: PullRequestSchema.optional(),
   /**
    * The place that the user gave the job on the board. The order counts only in this column.
    * When `held` is true, the job stays in this column until the user moves it or continues it.

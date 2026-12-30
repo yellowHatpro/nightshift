@@ -1,5 +1,6 @@
 import path from "node:path";
 import { serve } from "@hono/node-server";
+import { AgentLimits } from "./agent-limits.js";
 import { TaskExecutor } from "./agent-loop.js";
 import { createApiApp } from "./api.js";
 import { CapabilityRegistry } from "./capabilities.js";
@@ -23,8 +24,9 @@ const worker = new WorkerClient(config.workerUrl, config.workerKey);
 const planner = new DagPlanner(connectors);
 const executor = new TaskExecutor(db, worker, connectors);
 const verifier = new TaskVerifier(worker, connectors);
-const broker = new RunnerBroker();
-const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker, config.maxParallel, new RepositoryJobs(db, broker));
+const broker = new RunnerBroker(new AgentLimits(db));
+const repositoryJobs = new RepositoryJobs(db, broker, worker);
+const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker, config.maxParallel, repositoryJobs);
 const policy = new PolicyAndBriefingService(db, connectors);
 
 scheduler.recoverInterruptedJobs();
@@ -39,6 +41,7 @@ const app = createApiApp({
   policy,
   worker,
   broker,
+  repositoryJobs,
 });
 
 serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {

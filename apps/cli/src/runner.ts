@@ -4,10 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
-import type { Agent, AgentResult } from "./agents/agent.js";
+import type { Agent, AgentResult, Report } from "./agents/agent.js";
 import { AGENTS } from "./agents/index.js";
 import { sandboxWorks } from "./agents/sandbox.js";
 import { runCommand } from "./process.js";
+import { githubName, openPullRequest } from "./pull-request.js";
 import { openRepository, Workspace, type Changes, type Repository } from "./workspace.js";
 
 /** The parts of the runner messages that this file uses. The full types are in packages/core/src/runner.ts. */
@@ -25,7 +26,27 @@ interface RunRequest {
   budgetUsd: number;
 }
 
-interface RunResult extends Partial<AgentResult> {
+interface Orders {
+  start: RunRequest[];
+  stop: string[];
+  paused: Array<{ agent: string; why: "limit" | "allowance" }>;
+  pullRequests: Array<{ id: string; jobId: string; repository: string; title: string; body: string }>;
+}
+
+interface AgentUse {
+  agent: string;
+  tokens: number;
+  costUsd: number;
+  stopped?: "limit" | "allowance" | "access";
+  resetsAt?: string;
+}
+
+interface RunResult extends Partial<Report> {
+  usage?: AgentUse[];
+  timedOut?: boolean;
+  waits?: boolean;
+  error?: string;
+  onWorker?: { archive: string } | { error: string };
   changes?: Changes;
   diff?: string;
   test?: { command: string; passed: boolean; output: string; durationMs: number };
@@ -35,7 +56,11 @@ interface ActiveRun {
   jobId: string;
   step: "change" | "check";
   activity: string;
+  /** One record for each agent that worked in this run. The last one is the current agent. */
+  usage: AgentUse[];
   stop: AbortController;
+  /** Stops only the current agent, so that the next one can continue. */
+  stopAgent?: AbortController;
   done: Promise<void>;
 }
 
@@ -44,6 +69,8 @@ type Send = <T>(method: string, path: string, body?: unknown) => Promise<T>;
 interface OfferedRepository extends Repository {
   test?: string;
   setup?: string;
+  /** "owner/name" on GitHub. */
+  github?: string;
 }
 
 interface AgentChoice {
@@ -52,16 +79,28 @@ interface AgentChoice {
   sandbox: boolean;
 }
 
-const HELP = `Usage: nightshift runner [--agent <name>] [--model <name>] [--repo <folder>]... [--test "<command>"] [--setup "<command>"]
+interface RunnerSetup {
+  agents: AgentChoice[];
+  /** The agents that must not work now. The control service knows their limits. */
+  paused: Map<string, "limit" | "allowance">;
+  checkOnWorker: boolean;
+}
+
+const HELP = `Usage: nightshift runner [--agent <name>]... [--repo <folder>]... [--test "<command>"] [--setup "<command>"]
 
 Lets Nightshift change code in your repositories with an agent on this computer.
 Each task works in a separate copy, on its own branch. Your folder does not change, and nothing is pushed.
 
   --agent  The agent that does the work: ${Object.keys(AGENTS).join(", ")}. You can omit this if only one is installed.
-  --model  The model of the agent, for example openrouter/<model> for pi. The default is the model of the agent.
+           Use it again for more agents. The first one works first. At its limit, the next one continues.
+           To set a model, add it after "=", for example --agent pi=openrouter/<model>.
+  --model  The model, when you use one agent. The default is the model of the agent.
   --repo   A Git repository to offer. Use it again for more repositories. The default is the current folder.
   --test   The command that checks a change. The default is "npm test", if package.json has a test script.
   --setup  The command that prepares a new copy. The default is "npm ci", if the repository has a package-lock.json.
+
+  --check-on-worker  Run the tests again on the Nightshift worker, which has no network and no login.
+                     This sends the files of the branch to your worker. The tests must not need an installation.
 
   --no-sandbox  Run pi or opencode without the sandbox of Nightshift. The agent can then change every file of your user.`;
 
@@ -90,11 +129,12 @@ function defaultCommands(root: string): { test?: string; setup?: string } {
   };
 }
 
-function promptFor(request: RunRequest): string {
+function promptFor(request: RunRequest, earlierWork: boolean): string {
   return [
     `# ${request.title}`,
     request.objective,
     request.context && `## Context\n${request.context}`,
+    earlierWork && !request.feedback && "## Earlier work\nAn agent started this task and stopped before the end. Its changes are already in the folder. Read them first, keep what is correct, and complete the task.",
     request.feedback && `## The last attempt failed\nYour earlier changes are still in the folder. Fix this:\n${request.feedback}`,
   ]
     .filter(Boolean)
@@ -107,8 +147,59 @@ async function shell(command: string, cwd: string, timeoutMs: number, signal: Ab
   return { ...res, durationMs: Date.now() - started };
 }
 
-/** Does one attempt: prepares the copy, starts the agent, saves its changes, and runs the tests. */
-async function doRun({ agent, model, sandbox }: AgentChoice, repo: OfferedRepository, request: RunRequest, run: ActiveRun): Promise<RunResult> {
+/** Lets the agents work, one after the other, until one of them completes the task. */
+async function work(setup: RunnerSetup, workspace: Workspace, request: RunRequest, run: ActiveRun, timeLeft: () => number): Promise<RunResult> {
+  let waits = false;
+  const problems: string[] = [];
+  for (const { agent, model, sandbox } of setup.agents) {
+    if (setup.paused.has(agent.name)) {
+      waits = true;
+      continue;
+    }
+    const use: AgentUse = { agent: agent.name, tokens: 0, costUsd: 0 };
+    const spent = run.usage.reduce((sum, u) => sum + u.costUsd, 0);
+    const stopAgent = new AbortController();
+    const earlierWork = (await workspace.changes()).changes.files.length > 0;
+    if (problems.length > 0 || waits) say(`${agent.name} continues ${request.title}`);
+    run.usage.push(use);
+    run.stopAgent = stopAgent;
+    run.activity = "Reads the task";
+    let done: AgentResult;
+    try {
+      done = await agent.run({
+        folder: workspace.folder,
+        scratch: workspace.newScratch(),
+        prompt: promptFor(request, earlierWork),
+        timeoutMs: timeLeft(),
+        budgetUsd: Math.max(0.01, request.budgetUsd - spent),
+        model,
+        sandbox,
+        signal: AbortSignal.any([run.stop.signal, stopAgent.signal]),
+        onActivity: (text) => (run.activity = text),
+        onUse: (tokens, costUsd) => Object.assign(use, { tokens: Math.round(tokens), costUsd }),
+      });
+    } catch (err) {
+      if (run.stop.signal.aborted || !stopAgent.signal.aborted) throw err;
+      use.stopped = setup.paused.get(agent.name) ?? "allowance";
+      waits = true;
+      await workspace.save(`${request.title} (part of the work)`);
+      continue;
+    } finally {
+      run.stopAgent = undefined;
+    }
+    const { stopped, resetsAt, ...result } = done;
+    if (!stopped) return result;
+    Object.assign(use, { stopped, resetsAt });
+    if (stopped === "limit") waits = true;
+    else problems.push(done.error!);
+    await workspace.save(`${request.title} (part of the work)`);
+  }
+  // A limit ends without the user, so waiting is better than a failure.
+  return waits ? { waits: true } : { error: problems.join(" ") };
+}
+
+/** Does one attempt: prepares the copy, lets an agent work, saves its changes, and runs the tests. */
+async function doRun(setup: RunnerSetup, repo: OfferedRepository, request: RunRequest, run: ActiveRun): Promise<RunResult> {
   const deadline = Date.now() + request.timeLimitSec * 1000;
   const timeLeft = () => Math.max(1000, deadline - Date.now());
   const { signal } = run.stop;
@@ -120,27 +211,16 @@ async function doRun({ agent, model, sandbox }: AgentChoice, repo: OfferedReposi
   try {
     if (isNew && repo.setup) {
       run.activity = `Runs ${repo.setup}`;
-      const setup = await shell(repo.setup, workspace.folder, timeLeft(), signal);
-      if (setup.timedOut) return { timedOut: true };
-      if (setup.code !== 0) return { error: `The setup command "${repo.setup}" failed. ${setup.output.trim().slice(-800)}` };
+      const prepared = await shell(repo.setup, workspace.folder, timeLeft(), signal);
+      if (prepared.timedOut) return { timedOut: true };
+      if (prepared.code !== 0) return { error: `The setup command "${repo.setup}" failed. ${prepared.output.trim().slice(-800)}` };
     }
 
-    run.activity = "Reads the task";
-    const done = await agent.run({
-      folder: workspace.folder,
-      scratch: workspace.newScratch(),
-      prompt: promptFor(request),
-      timeoutMs: timeLeft(),
-      budgetUsd: request.budgetUsd,
-      model,
-      sandbox,
-      signal,
-      onActivity: (text) => (run.activity = text),
-    });
+    const done = await work(setup, workspace, request, run, timeLeft);
     // Save before the tests, so that files from the tests do not go into the commit.
     await workspace.save(request.title);
     const result: RunResult = { ...done, ...(await workspace.changes()) };
-    if (done.error || done.timedOut || !repo.test || !result.changes?.files.length) return result;
+    if (done.error || done.timedOut || done.waits || !repo.test || !result.changes?.files.length) return result;
 
     run.step = "check";
     run.activity = `Runs ${repo.test}`;
@@ -148,6 +228,10 @@ async function doRun({ agent, model, sandbox }: AgentChoice, repo: OfferedReposi
     if (test.timedOut) return { ...result, timedOut: true };
     const passed = test.code === 0;
     keep = !passed && !request.lastAttempt;
+    if (passed && setup.checkOnWorker) {
+      const archive = await workspace.archive();
+      result.onWorker = archive ? { archive } : { error: "The files are too large for a second test run on the worker. The limit is 5 MB." };
+    }
     return { ...result, test: { command: repo.test, passed, output: hideHome(test.output.trim()).slice(-8000), durationMs: test.durationMs } };
   } finally {
     if (!keep) {
@@ -157,16 +241,23 @@ async function doRun({ agent, model, sandbox }: AgentChoice, repo: OfferedReposi
   }
 }
 
-async function selectAgent(name?: string): Promise<Agent> {
-  if (name !== undefined) {
-    if (Object.hasOwn(AGENTS, name)) return AGENTS[name]!;
-    throw new Error(`Unknown agent "${name}". Use one of these: ${Object.keys(AGENTS).join(", ")}`);
+/** Reads the --agent values: a name, or a name and a model, for example "pi=openrouter/<model>". */
+async function selectAgents(values: string[], model?: string): Promise<Array<{ agent: Agent; model?: string }>> {
+  if (values.length > 0) {
+    const selected = values.map((value) => {
+      const [name, own] = [value.split("=", 1)[0]!, value.includes("=") ? value.slice(value.indexOf("=") + 1) : undefined];
+      if (!Object.hasOwn(AGENTS, name)) throw new Error(`Unknown agent "${name}". Use one of these: ${Object.keys(AGENTS).join(", ")}`);
+      return { agent: AGENTS[name]!, model: own || model };
+    });
+    if (model && values.length > 1) throw new Error("Set the model of each agent in --agent, for example --agent pi=openrouter/<model>");
+    if (new Set(selected.map((s) => s.agent)).size < values.length) throw new Error("Use each agent one time only");
+    return selected;
   }
   const found = await Promise.all(Object.entries(AGENTS).map(([key, a]) => a.detect().then(() => [key], () => [])));
   const names = found.flat();
-  if (names.length === 1) return AGENTS[names[0]!]!;
+  if (names.length === 1) return [{ agent: AGENTS[names[0]!]!, model }];
   // Do not guess. Each agent has its own login and its own cost.
-  if (names.length > 1) throw new Error(`Select the agent that does the work: --agent ${names.join(" | ")}`);
+  if (names.length > 1) throw new Error(`Select the agent that does the work, for example --agent ${names[0]}. You can select more than one: ${names.join(", ")}`);
   throw new Error(`No agent is installed on this computer. Install one of these: ${Object.keys(AGENTS).join(", ")}`);
 }
 
@@ -178,7 +269,8 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
       test: { type: "string" },
       setup: { type: "string" },
       model: { type: "string" },
-      agent: { type: "string" },
+      agent: { type: "string", multiple: true },
+      "check-on-worker": { type: "boolean", default: false },
       "no-sandbox": { type: "boolean", default: false },
       help: { type: "boolean", short: "h" },
     },
@@ -191,24 +283,30 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     if (!/^[\w-][\w.-]{0,99}$/.test(repo.name)) throw new Error(`Rename the folder "${repo.name}". Use letters, numbers, "-", "_", and "."`);
     if (repositories.has(repo.name)) throw new Error(`Two repositories have the name ${repo.name}`);
     const defaults = defaultCommands(repo.root);
-    repositories.set(repo.name, { ...repo, test: values.test ?? defaults.test, setup: values.setup ?? defaults.setup });
+    repositories.set(repo.name, { ...repo, test: values.test ?? defaults.test, setup: values.setup ?? defaults.setup, github: await githubName(repo) });
   }
-  const agent = await selectAgent(values.agent);
-  const version = await agent.detect().catch(() => {
-    throw new Error(`${agent.name} is not installed on this computer. Install it, log in, then start the runner again.`);
-  });
-  const sandbox = agent.needsSandbox && !values["no-sandbox"];
-  if (sandbox && !(await sandboxWorks())) {
-    throw new Error(
-      `${agent.name} has no sandbox, and Nightshift cannot start its own here. It works on macOS, in a normal terminal. To run without a sandbox, add --no-sandbox.`,
-    );
+  const agents: AgentChoice[] = [];
+  console.log("Nightshift runner\n");
+  for (const { agent, model } of await selectAgents(values.agent ?? [], values.model)) {
+    const version = await agent.detect().catch(() => {
+      throw new Error(`${agent.name} is not installed on this computer. Install it, log in, then start the runner again.`);
+    });
+    const sandbox = agent.needsSandbox && !values["no-sandbox"];
+    if (sandbox && !(await sandboxWorks())) {
+      throw new Error(
+        `${agent.name} has no sandbox, and Nightshift cannot start its own here. It works on macOS, in a normal terminal. To run without a sandbox, add --no-sandbox.`,
+      );
+    }
+    agents.push({ agent, model, sandbox });
+    console.log(`  Agent ${agents.length}   ${agent.name} ${version}${model ? `, model ${model}` : ""}`);
+    if (agent.needsSandbox && !sandbox) console.log("            WARNING: This agent has no sandbox. It can change every file of your user.");
   }
-  const choice: AgentChoice = { agent, model: values.model, sandbox };
+  console.log("");
+  const setup: RunnerSetup = { agents, paused: new Map(), checkOnWorker: values["check-on-worker"] };
 
-  console.log(`Nightshift runner, with ${agent.name} ${version}${values.model ? `, model ${values.model}` : ""}\n`);
-  if (agent.needsSandbox && !sandbox) console.log("  WARNING: The agent has no sandbox. It can change every file of your user.\n");
   for (const r of repositories.values()) {
     console.log(`  ${r.name}\n    Folder  ${r.root}\n    Setup   ${r.setup || "none"}\n    Tests   ${r.test || "none. Nightshift cannot check changes here."}`);
+    if (r.github) console.log(`    GitHub  ${r.github}. The runner pushes a branch only when you ask for a pull request on the board.`);
   }
   console.log("\nLeave this window open, and keep the computer awake. Press Ctrl+C to stop.\n");
 
@@ -222,15 +320,20 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     if (!repo || !/^job_[0-9a-f]{8}$/.test(request.jobId)) return;
     // A stopped run of the same job must leave the copy first.
     const earlier = [...active.values()].filter((r) => r.jobId === request.jobId).map((r) => r.done);
-    const run: ActiveRun = { jobId: request.jobId, step: "change", activity: "", stop: new AbortController(), done: Promise.resolve() };
+    const run: ActiveRun = { jobId: request.jobId, step: "change", activity: "", usage: [], stop: new AbortController(), done: Promise.resolve() };
     active.set(request.id, run);
     run.done = (async () => {
       await Promise.all(earlier);
       say(`Starts  ${request.title}`);
-      const result = await doRun(choice, repo, request, run).catch((err: Error): RunResult => ({ error: err.message }));
+      const result = await doRun(setup, repo, request, run).catch((err: Error): RunResult => ({ error: err.message }));
       if (result.error) result.error = hideHome(result.error);
-      if (run.stop.signal.aborted) return say(`Stopped ${request.title}`);
-      const state = result.error ? "Failed " : result.timedOut ? "No time" : result.test?.passed ? "Passed " : "Ended  ";
+      result.usage = run.usage;
+      if (run.stop.signal.aborted) {
+        say(`Stopped ${request.title}`);
+        // The task ended for the control service, but the usage still counts.
+        return send("POST", `/api/runner/runs/${request.id}/result`, { usage: run.usage }).catch(() => undefined);
+      }
+      const state = result.error ? "Failed " : result.waits ? "Waits  " : result.timedOut ? "No time" : result.test?.passed ? "Passed " : "Ended  ";
       say(`${state} ${request.title}`);
       for (let i = 0; i < 20 && !run.stop.signal.aborted; i += 1) {
         try {
@@ -243,20 +346,35 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     })().finally(() => active.delete(request.id)) as Promise<void>;
   };
 
+  const openPr = async ({ id, ...order }: Orders["pullRequests"][number]) => {
+    const repo = repositories.get(order.repository);
+    if (!repo?.github || !/^job_[0-9a-f]{8}$/.test(order.jobId)) return;
+    say(`Opens a draft pull request for ${order.title}`);
+    const result = await openPullRequest(repo, repo.github, order).catch((err: Error) => ({ error: hideHome(err.message) }));
+    await send("POST", `/api/runner/pull-requests/${id}`, result).catch((err: Error) => say(`Could not send the result: ${err.message}`));
+  };
+
   const idleMs = Number(process.env.NIGHTSHIFT_POLL_MS) || 3000;
   let connected: boolean | undefined;
   while (!quit.signal.aborted) {
     try {
-      const { start: requests, stop } = await send<{ start: RunRequest[]; stop: string[] }>("POST", "/api/runner/poll", {
+      const orders = await send<Orders>("POST", "/api/runner/poll", {
         runnerId,
-        agent: agent.name,
+        agents: agents.map((a) => a.agent.name),
         repositories: [...repositories.keys()],
-        runs: [...active].map(([id, { step, activity }]) => ({ id, step, activity: hideHome(activity).slice(0, 300) })),
+        onGitHub: [...repositories.values()].flatMap((r) => (r.github ? [r.name] : [])),
+        runs: [...active].map(([id, { step, activity, usage }]) => {
+          const { agent, tokens = 0 } = usage.at(-1) ?? {};
+          return { id, step, agent, tokens, activity: hideHome(activity).slice(0, 300) };
+        }),
       });
       if (!connected) say("Connected. Waits for work.");
       connected = true;
-      for (const id of stop) active.get(id)?.stop.abort();
-      requests.forEach(start);
+      for (const id of orders.stop) active.get(id)?.stop.abort();
+      setup.paused = new Map(orders.paused.map((p) => [p.agent, p.why]));
+      for (const run of active.values()) if (run.stopAgent && setup.paused.has(run.usage.at(-1)!.agent)) run.stopAgent.abort();
+      orders.start.forEach(start);
+      orders.pullRequests.forEach((order) => void openPr(order));
     } catch (err) {
       if (connected !== false) say(`No connection to Nightshift, tries again: ${(err as Error).message}`);
       connected = false;

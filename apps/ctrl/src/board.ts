@@ -7,6 +7,7 @@ import {
   type Choice,
   type Job,
   type Priority,
+  type PullRequest,
   type StagedAction,
   type TaskNode,
 } from "@nightshift/core";
@@ -36,13 +37,18 @@ export interface BoardCard {
   completedAt?: string;
   /** Why the job is in its column, in one sentence. */
   note?: string;
+  /** When a waiting task can start again, because an agent is at its limit until then. */
+  waitsUntil?: string;
+  pullRequest?: PullRequest;
+  /** True when a runner can open a draft pull request for this task now. */
+  canOpenPr: boolean;
   choices: Choice[];
   actions: Array<{ id: string; title: string; description: string; easyToUndo: boolean; target: string }>;
   /** Set when an approved action ran against a simulated connector, so nothing was sent. */
   simulatedAction: boolean;
 }
 
-function noteFor(job: Job, open: StagedAction[], repositories: string[], taskError?: string): string | undefined {
+function noteFor(job: Job, open: StagedAction[], waits?: string, taskError?: string): string | undefined {
   // The checks did not pass, so say that this is the decision of the user.
   if (job.place?.held && job.place.column === "done" && job.status !== "COMPLETED") return "Marked done by you.";
   switch (job.status) {
@@ -56,15 +62,20 @@ function noteFor(job: Job, open: StagedAction[], repositories: string[], taskErr
       return job.error ?? taskError ?? job.summary;
     case "READY":
     case "QUEUED":
-      if (job.repository && !repositories.includes(job.repository.name)) {
-        return `Waits for a runner. In ${job.repository.name}, run: nightshift runner`;
-      }
+      if (waits) return waits;
       if (job.status === "READY") return undefined;
       return job.place?.column === "working" ? "Starts when a place is free." : undefined;
     default:
       return undefined;
   }
 }
+
+/** Only for work that passed its tests, and only when the user reviewed all choices. */
+export const canOpenPr = (job: Job, onGitHub: string[]): boolean =>
+  job.status === "COMPLETED" &&
+  !job.pullRequest &&
+  Boolean(job.changes?.files.length && job.repository && onGitHub.includes(job.repository.name)) &&
+  !job.choices.some((c) => c.review === "open");
 
 /** All jobs on the board, in the order of the cards. Waiting jobs are in the order in which they run. */
 export function listBoard(db: NightshiftDB): Array<{ job: Job; actions: StagedAction[]; column: BoardColumn }> {
@@ -84,10 +95,15 @@ export function listBoard(db: NightshiftDB): Array<{ job: Job; actions: StagedAc
   return [...waiting, ...rows.filter((r) => r.column !== "tonight").sort((a, b) => order(a) - order(b))];
 }
 
-/** `repositories` are the names that the connected runners offer. */
+/** What the board must know about the connected runners. */
+export interface RunnerState {
+  whyWaits: (job: Job) => { note: string; until?: string } | undefined;
+  onGitHub: string[];
+}
+
 export function buildBoard(
   db: NightshiftDB,
-  repositories: string[] = [],
+  runners: RunnerState = { whyWaits: () => undefined, onGitHub: [] },
 ): { cards: BoardCard[]; counts: Record<BoardColumn, number>; ready: number } {
   const counts: Record<BoardColumn, number> = {
     tonight: 0,
@@ -103,6 +119,7 @@ export function buildBoard(
     counts[column] += 1;
 
     const tasks = db.listTasksForJob(job.id);
+    const waits = job.status === "READY" || job.status === "QUEUED" ? runners.whyWaits(job) : undefined;
     const open = actions.filter((a) => a.status === "PENDING_APPROVAL");
     // While a step runs, its summary says what the agent does now.
     const running = tasks.find((t) => t.status === "RUNNING" || t.status === "VERIFYING");
@@ -139,7 +156,10 @@ export function buildBoard(
       queuedAt: job.queuedAt,
       startedAt: job.startedAt,
       completedAt: job.completedAt,
-      note: noteFor(job, open, repositories, tasks.find((t) => t.status === "FAILED")?.error),
+      note: noteFor(job, open, waits?.note, tasks.find((t) => t.status === "FAILED")?.error),
+      waitsUntil: waits?.until,
+      pullRequest: job.pullRequest,
+      canOpenPr: canOpenPr(job, runners.onGitHub),
       choices: job.choices,
       actions: open.map((a) => ({
         id: a.id,

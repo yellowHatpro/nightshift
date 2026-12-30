@@ -141,6 +141,13 @@ export class Workspace {
     return { changes: { branch: this.branch, files }, diff };
   }
 
+  /** The files of the branch as a tar.gz file in Base64, or undefined when they are too large for the worker. */
+  async archive(maxBytes = 5_000_000): Promise<string | undefined> {
+    const file = path.join(this.scratch, "branch.tar.gz");
+    await this.inRepo("archive", "--format=tar.gz", `--output=${file}`, `refs/heads/${this.branch}`);
+    return fs.statSync(file).size > maxBytes ? undefined : fs.readFileSync(file).toString("base64");
+  }
+
   /** Removes the copy, so the user can open the branch in the normal folder. The branch keeps the work. */
   async close(): Promise<void> {
     fs.rmSync(this.scratch, { recursive: true, force: true });

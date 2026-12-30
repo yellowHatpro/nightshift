@@ -15,7 +15,8 @@ function setup(webhookSecret = "") {
   const db = new NightshiftDB(":memory:");
   const scheduler = new JobScheduler(db, { list: () => [], get: () => undefined }, {}, {}, {}, {});
   const app = createApiApp({
-    broker: { repositories: () => [] },
+    broker: { repositories: () => [], onGitHub: () => [], agents: () => [] },
+      repositoryJobs: { whyWaits: () => undefined },
     config: { password: "a-long-test-password", publicDemo: false, publicView: false, webhookSecret, webDistDir: "/nope", maxParallel: 1 },
     db,
     scheduler,

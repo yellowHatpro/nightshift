@@ -11,6 +11,8 @@ export interface AgentTask {
   sandbox: boolean;
   signal: AbortSignal;
   onActivity: (text: string) => void;
+  /** Called with the total of this run each time it changes. Tokens do not include cached input. */
+  onUse: (tokens: number, costUsd: number) => void;
 }
 
 export interface Report {
@@ -19,11 +21,18 @@ export interface Report {
   stoppedBefore: string;
 }
 
-export interface AgentResult extends Report {
-  costUsd: number;
-  timedOut: boolean;
-  error?: string;
+export interface Failure {
+  error: string;
+  /** limit: the plan is at its limit. access: no login or no credit. Another agent can continue in both cases. */
+  stopped?: "limit" | "access";
+  resetsAt?: string;
 }
+
+export interface AgentResult extends Report, Partial<Failure> {
+  timedOut: boolean;
+}
+
+export const NO_REPORT: Report = { summary: "", choices: [], stoppedBefore: "" };
 
 /** An agent adapter. A new agent needs only a new object of this type. */
 export interface Agent {
@@ -100,18 +109,46 @@ export function readReport(message: string): Report {
   }
 }
 
+const HOUR = 60 * 60 * 1000;
+
+/** Reads when a limit ends from the text of an agent. Agents use different forms, so an unknown form gives undefined. */
+export function readReset(reason: string, now = new Date()): string | undefined {
+  const at = (ms: number) => (ms > now.getTime() && ms < now.getTime() + 8 * 24 * HOUR ? new Date(ms).toISOString() : undefined);
+  const epoch = /\b(1[7-9]\d{8}|2\d{9})\b/.exec(reason)?.[1];
+  if (epoch) return at(Number(epoch) * 1000);
+
+  const wait = /\bin ((?:~?\d+ ?(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[ ,]*(?:and )?)+)/i.exec(reason)?.[1];
+  if (wait) {
+    let ms = 0;
+    for (const [, n, unit] of wait.matchAll(/(\d+) ?([dhms])/gi)) ms += Number(n) * { d: 24 * HOUR, h: HOUR, m: 60_000, s: 1000 }[unit!.toLowerCase() as "d" | "h" | "m" | "s"];
+    return at(now.getTime() + ms);
+  }
+
+  const time = /\b(?:resets?|again)(?: at)? (\d{1,2})(?::(\d{2}))? ?([ap]m)\b/i.exec(reason);
+  if (!time) return undefined;
+  const next = new Date(now);
+  next.setHours((Number(time[1]) % 12) + (time[3]!.toLowerCase() === "pm" ? 12 : 0), Number(time[2] ?? 0), 0, 0);
+  if (next <= now) next.setDate(next.getDate() + 1);
+  return at(next.getTime());
+}
+
 /** An error for the board. Login and payment errors can contain account names, so show their text on this computer only. */
-export function publicError(agent: string, reason: string): string {
+export function readFailure(agent: string, reason: string): Failure {
   const seeWindow = "The window of the runner shows the reason. Fix it, then continue this task.";
-  if (/\b402\b|credit|billing|payment|insufficient/i.test(reason)) {
+  const noCredit = /\b402\b|insufficient|credit balance|more credits|billing|payment/i.test(reason);
+  if (!noCredit && /(usage|session|weekly|hour|rate)[ _-]?limit|hit your [\w -]{0,20}limit|too many requests|quota|\b429\b/i.test(reason)) {
     console.error(`${agent}: ${reason}`);
-    return `${agent} has no credit left. ${seeWindow}`;
+    return { error: `${agent} is at its limit.`, stopped: "limit", resetsAt: readReset(reason) };
+  }
+  if (noCredit) {
+    console.error(`${agent}: ${reason}`);
+    return { error: `${agent} has no credit left. ${seeWindow}`, stopped: "access" };
   }
   if (/authenticat|credential|log ?in|unauthorized|not authorized|api key|\b40[13]\b/i.test(reason)) {
     console.error(`${agent}: ${reason}`);
-    return `${agent} could not use its login. ${seeWindow}`;
+    return { error: `${agent} could not use its login. ${seeWindow}`, stopped: "access" };
   }
-  return `${agent} stopped: ${reason.trim().slice(0, 1500) || "no reason given"}`;
+  return { error: `${agent} stopped: ${reason.trim().slice(0, 1500) || "no reason given"}` };
 }
 
-export const budgetError = (agent: string) => `${agent} reached the cost limit of this task. The work is saved.`;
+export const overBudget = (agent: string): Failure => ({ error: `${agent} reached the cost limit of this task. The work is saved.` });

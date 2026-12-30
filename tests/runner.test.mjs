@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { sandboxed, sandboxWorks } from "../apps/cli/dist/agents/sandbox.js";
+import { readFailure, readReset } from "../apps/cli/dist/agents/agent.js";
+import { AgentLimits } from "../apps/ctrl/dist/agent-limits.js";
 import { createApiApp } from "../apps/ctrl/dist/api.js";
 import { NightshiftDB } from "../apps/ctrl/dist/db.js";
 import { RepositoryJobs } from "../apps/ctrl/dist/repository-job.js";
@@ -39,11 +41,11 @@ const answer = (extra) => {
   const report = { summary: "Fixed the sum.", choices: [], stoppedBefore: "", ...extra };
   const text = does("NO-REPORT") ? "I fixed it." : "Here it is:\u2028\\n" + JSON.stringify(report);
   ({
-    claude: () => say({ type: "result", subtype: "success", is_error: false, total_cost_usd: 0.02, structured_output: report }),
-    codex: () => { say({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(report) } }); say({ type: "turn.completed", usage: {} }); },
-    opencode: () => { say({ type: "text", part: { text } }); say({ type: "step_finish", part: { reason: "stop", cost: 0.01 } }); },
+    claude: () => say({ type: "result", subtype: "success", is_error: false, total_cost_usd: 0.02, usage: { input_tokens: 40, cache_read_input_tokens: 5000, output_tokens: 10 }, structured_output: report }),
+    codex: () => { say({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(report) } }); say({ type: "turn.completed", usage: { input_tokens: 5040, cached_input_tokens: 5000, output_tokens: 10 } }); },
+    opencode: () => { say({ type: "text", part: { text } }); say({ type: "step_finish", part: { reason: "stop", cost: 0.01, tokens: { input: 40, output: 10, cache: { read: 5000, write: 0 } } } }); },
     // No line end after the last event.
-    pi: () => process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { cost: { total: 0.01 } }, content: [{ type: "text", text }] } })),
+    pi: () => process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 40, output: 10, cacheRead: 5000, cost: { total: 0.01 } }, content: [{ type: "text", text }] } })),
   })[agent]();
 };
 const write = (text) => { fs.writeFileSync("sum.js", text); use("Edit", { file_path: process.cwd() + "/sum.js" }); };
@@ -55,7 +57,20 @@ if (does("NOT-LOGGED-IN") && agent !== "claude") {
   process.exit(0);
 }
 if (does("NOT-LOGGED-IN")) { say({ type: "result", subtype: "success", is_error: true, total_cost_usd: 0, result: "Not authorized: account 123456789012" }); process.exit(1); }
+if (does("AT-LIMIT") && agent === "claude") {
+  write("// part of the work\\n");
+  say({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(Date.now() / 1000) + 7200 } });
+  say({ type: "result", subtype: "success", is_error: true, total_cost_usd: 0.03, usage: { input_tokens: 900, cache_read_input_tokens: 5000, output_tokens: 100 }, result: "You have hit your limit" });
+  process.exit(1);
+}
+if (does("HUNGRY") && agent === "claude") {
+  write("// part of the work\\n");
+  say({ type: "assistant", message: { id: "m1", usage: { input_tokens: 4000, output_tokens: 1000 }, content: [] } });
+  setInterval(() => {}, 1000);
+  return;
+}
 if (does("SLOW")) { write("// part of the work\\n"); setInterval(() => {}, 1000); return; }
+if (does("AT-LIMIT") && !does("An agent started this task")) throw new Error("The next agent must know about the earlier work");
 if (does("NO-CHANGE")) return answer();
 if (does("RETRY") && !does("The last attempt failed")) { write("module.exports = () => 0;\\n"); return answer(); }
 if (does("CHECK-ENV")) fs.writeFileSync("env.json", JSON.stringify(process.env));
@@ -68,14 +83,23 @@ answer({
 });
 `;
 
+/** A stand-in for the GitHub CLI. */
+const FAKE_GH = `#!/usr/bin/env node
+const fs = require("node:fs");
+if (process.argv[3] === "view") process.exit(1);
+fs.writeFileSync(__dirname + "/gh.json", JSON.stringify({ args: process.argv.slice(2), body: fs.readFileSync(0, "utf8") }));
+console.log("https://github.com/acme/my-app/pull/7");
+`;
+
 /** Starts a control service, a Git repository, and a real runner process that finds the fake agent. */
-async function setup(t, { runner = true, maxParallel = 3, testScript = "node test.js", agent = "claude" } = {}) {
+async function setup(t, { runner = true, maxParallel = 3, testScript = "node test.js", agent = "claude", flags = [], origin } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nightshift-runner-")));
   const repo = path.join(tmp, "my-app");
   const bin = path.join(tmp, "bin");
   fs.mkdirSync(repo);
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, agent), FAKE_AGENT, { mode: 0o755 });
+  const agents = [agent].flat();
+  for (const name of agents) fs.writeFileSync(path.join(bin, name), FAKE_AGENT, { mode: 0o755 });
   fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ scripts: testScript ? { test: testScript } : {} }));
   fs.writeFileSync(path.join(repo, "sum.js"), "module.exports = (a, b) => a - b;\n");
   fs.writeFileSync(path.join(repo, "test.js"), 'require("node:assert").equal(require("./sum.js")(2, 3), 5);\n');
@@ -83,9 +107,29 @@ async function setup(t, { runner = true, maxParallel = 3, testScript = "node tes
   git("init", "-q", "-b", "main");
   git("add", "-A");
   git("commit", "-qm", "Start");
+  if (origin) {
+    // A push to this GitHub address goes to a folder of the test.
+    execFileSync("git", ["init", "-q", "--bare", path.join(tmp, "github.git")]);
+    git("config", "remote.origin.url", origin);
+    git("config", `url.${path.join(tmp, "github.git")}.insteadOf`, origin);
+    fs.writeFileSync(path.join(bin, "gh"), FAKE_GH, { mode: 0o755 });
+  }
 
   const db = new NightshiftDB(":memory:");
-  const broker = new RunnerBroker();
+  const broker = new RunnerBroker(new AgentLimits(db));
+  // A stand-in for the worker. It runs the command in a folder of the test.
+  const workerDir = path.join(tmp, "worker");
+  const worker = {
+    writeFile: async (id, file, text) => {
+      fs.mkdirSync(path.join(workerDir, id), { recursive: true });
+      fs.writeFileSync(path.join(workerDir, id, file), text);
+    },
+    exec: async (id, command) => {
+      const res = spawnSync("bash", ["-c", command], { cwd: path.join(workerDir, id), encoding: "utf8", env: { PATH: process.env.PATH, ON_WORKER: "1" } });
+      return { exitCode: res.status, stdout: res.stdout, stderr: res.stderr, timedOut: false };
+    },
+  };
+  const repositoryJobs = new RepositoryJobs(db, broker, worker);
   const capability = { id: "any" };
   const plan = { rationale: "test", tasks: [{ key: "a", title: "Step", instructions: "test", dependsOn: [], capabilityId: "any", runtime: "openrouter_loop", connectorScopes: [], riskLevel: "READ_ONLY", verifiers: [] }] };
   const scheduler = new JobScheduler(
@@ -96,9 +140,9 @@ async function setup(t, { runner = true, maxParallel = 3, testScript = "node tes
     { verify: async (job, task, attempt) => ({ id: `v_${task.id}`, jobId: job.id, taskId: task.id, attempt, passed: true, deterministicChecks: [], createdAt: new Date().toISOString() }) },
     { health: async () => ({ mode: "local", zeroProviderKeysInEnv: true }) },
     maxParallel,
-    new RepositoryJobs(db, broker),
+    repositoryJobs,
   );
-  const app = createApiApp({ config: { password: PASSWORD, publicDemo: false, publicView: false, maxParallel, webhookSecret: "" }, db, scheduler, broker, connectors: { statusSummary: () => [] }, capabilities: { list: () => [] } });
+  const app = createApiApp({ config: { password: PASSWORD, publicDemo: false, publicView: false, maxParallel, webhookSecret: "" }, db, scheduler, broker, repositoryJobs, connectors: { statusSummary: () => [] }, capabilities: { list: () => [] } });
   const server = await new Promise((resolve) => {
     const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolve(s));
   });
@@ -110,7 +154,7 @@ async function setup(t, { runner = true, maxParallel = 3, testScript = "node tes
 
   let log = "";
   const startRunner = () => {
-    const child = spawn(process.execPath, [path.resolve("apps/cli/dist/index.js"), "runner", "--agent", agent, "--no-sandbox"], {
+    const child = spawn(process.execPath, [path.resolve("apps/cli/dist/index.js"), "runner", ...agents.flatMap((a) => ["--agent", a]), "--no-sandbox", ...flags], {
       cwd: repo,
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NIGHTSHIFT_URL: url, NIGHTSHIFT_PASSWORD: PASSWORD, NIGHTSHIFT_HOME: path.join(tmp, "home"), NIGHTSHIFT_POLL_MS: "50", GITHUB_TOKEN: "secret-value" },
     });
@@ -133,13 +177,13 @@ async function setup(t, { runner = true, maxParallel = 3, testScript = "node tes
   const add = async (objective, extra = {}) =>
     (await call("POST", "/api/jobs", { title: "Fix the sum", objective, repository: { name: "my-app" }, ...extra })).job.id;
   const ended = (id) => until(async () => { const c = await card(id); return c?.completedAt && c; });
-  return { db, broker, scheduler, call, card, until, add, ended, git, repo, tmp, url, child, startRunner };
+  return { workerDir, db, broker, scheduler, call, card, until, add, ended, git, repo, tmp, url, child, startRunner };
 }
 
 const show = (s, id, file) => s.git("show", `nightshift/${id}:${file}`);
 
 // Each test has its own folder, repository, and service, so they can run at the same time.
-describe("the Local Runner", { concurrency: 4 }, () => {
+describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism() - 2) }, () => {
   test("a task changes real code on its own branch, and the real tests check it", async (t) => {
     const s = await setup(t);
     // Work of the user that is not committed must stay as it is.
@@ -250,12 +294,12 @@ describe("the Local Runner", { concurrency: 4 }, () => {
   });
 
   test("a run fails with a clear reason when its runner stops", async () => {
-    const broker = new RunnerBroker(60);
-    const poll = { runnerId: "runner-1", agent: "Pi", repositories: ["my-app"], runs: [] };
+    const broker = new RunnerBroker(new AgentLimits(new NightshiftDB(":memory:")), 60);
+    const poll = { runnerId: "runner-1", agents: ["Pi"], repositories: ["my-app"], onGitHub: [], runs: [] };
     broker.poll(poll);
-    const run = broker.run({ jobId: "job_00000000", repository: "my-app" }, () => {}, () => {});
+    const run = broker.run({ jobId: "job_00000000", repository: "my-app" }, () => {});
     assert.equal(broker.poll(poll).start.length, 1);
-    assert.deepEqual(broker.poll({ ...poll, runs: [{ id: "unknown", step: "change", activity: "" }] }).stop, ["unknown"]);
+    assert.deepEqual(broker.poll({ ...poll, runs: [{ id: "unknown", step: "change", activity: "", tokens: 0 }] }).stop, ["unknown"]);
     const keepOpen = setInterval(() => {}, 20);
     await assert.rejects(run, /runner on your computer stopped/).finally(() => clearInterval(keepOpen));
     assert.deepEqual(broker.repositories(), []);
@@ -273,6 +317,9 @@ describe("the Local Runner", { concurrency: 4 }, () => {
       const { job } = await s.call("GET", `/api/jobs/${good}`);
       assert.equal(job.summary, "Fixed the sum.");
       assert.equal(job.spentUsd, agent === "codex" ? 0 : 0.02);
+      const { usage } = await s.call("GET", `/api/jobs/${good}`);
+      // Cached input does not count.
+      assert.deepEqual(usage.map((u) => [u.agent, u.tokens]), [[name, 50]]);
 
       const again = await s.ended(retry);
       assert.equal(again.column, "done", again.note);
@@ -290,6 +337,103 @@ describe("the Local Runner", { concurrency: 4 }, () => {
       if (agent !== "codex") assert.notEqual(env.HOME, os.homedir());
     });
   }
+
+  test("the next agent continues when the first one is at its limit", async (t) => {
+    const s = await setup(t, { agent: ["claude", "pi"] });
+    const id = await s.add("AT-LIMIT");
+    const card = await s.ended(id);
+    assert.equal(card.column, "done", card.note);
+    assert.equal(card.agent, "Pi");
+    assert.match(show(s, id, "sum.js"), /a \+ b/);
+    const { usage, events, job } = await s.call("GET", `/api/jobs/${id}`);
+    assert.deepEqual(usage.map((u) => [u.agent, u.tokens, u.stopped]), [["Claude Code", 1000, "limit"], ["Pi", 50, undefined]]);
+    assert.equal(job.spentUsd, 0.05);
+    assert.ok(events.some((e) => e.message === "Claude Code reached the limit of its plan. Pi continued its work."));
+
+    const { agents } = await s.call("GET", "/api/board");
+    const claude = agents.find((a) => a.name === "Claude Code");
+    assert.equal(claude.paused.why, "limit");
+    assert.ok(Date.parse(claude.paused.until) > Date.now() + 7_000_000);
+    assert.equal(claude.used.fiveHours, 1000);
+
+    // The next task does not try the first agent again.
+    const next = await s.add("Repair it");
+    await s.ended(next);
+    assert.deepEqual((await s.call("GET", `/api/jobs/${next}`)).usage.map((u) => u.agent), ["Pi"]);
+  });
+
+  test("an agent stops at the allowance of the user, and the task continues later", async (t) => {
+    const s = await setup(t);
+    await s.until(async () => (await s.call("GET", "/api/board")).agents.length === 1);
+    assert.match((await s.call("PUT", "/api/agents/Claude%20Code/allowance", { fiveHours: 5 })).error, /number of tokens/);
+    assert.match((await s.call("PUT", "/api/agents/Other/allowance", { fiveHours: 5000 })).error, /does not know/);
+    await s.call("PUT", "/api/agents/Claude%20Code/allowance", { fiveHours: 5000 });
+    const id = await s.add("HUNGRY");
+    const waits = await s.until(async () => { const c = await s.card(id); return c.waitsUntil && c.status === "QUEUED" && c; });
+    assert.equal(waits.column, "tonight");
+    assert.match(waits.note, /at its limit/);
+    assert.match(show(s, id, "sum.js"), /part of the work/);
+
+    // The waiting task takes no place. When there is room again, it starts without the user.
+    s.db.db.prepare("UPDATE jobs SET objective = 'Repair it'").run();
+    await s.call("PUT", "/api/agents/Claude%20Code/allowance", { fiveHours: 1_000_000 });
+    const card = await s.ended(id);
+    assert.equal(card.column, "done", card.note);
+    assert.deepEqual((await s.call("GET", `/api/jobs/${id}`)).usage.map((u) => u.stopped), ["allowance", undefined]);
+  });
+
+  test("a draft pull request opens only when the user asks for it", async (t) => {
+    const s = await setup(t, { origin: "https://github.com/acme/my-app.git" });
+    const id = await s.add("Repair it");
+    const card = await s.ended(id);
+    assert.equal(card.canOpenPr, true);
+    const pushed = () => execFileSync("git", ["branch", "--list"], { cwd: path.join(s.tmp, "github.git"), encoding: "utf8" });
+    assert.equal(pushed(), "");
+
+    const { pullRequest } = await s.call("POST", `/api/jobs/${id}/pull-request`);
+    assert.deepEqual(pullRequest, { url: "https://github.com/acme/my-app/pull/7", opened: true });
+    assert.match(pushed(), new RegExp(`nightshift/${id}`));
+    const gh = JSON.parse(fs.readFileSync(path.join(s.tmp, "bin", "gh.json"), "utf8"));
+    assert.ok(gh.args.includes("--draft") && gh.args.includes("acme/my-app"));
+    assert.match(gh.body, /Fixed the sum/);
+    const after = await s.card(id);
+    assert.equal(after.canOpenPr, false);
+    assert.equal(after.pullRequest.url, pullRequest.url);
+
+    const choice = await s.add("CHOICE");
+    await s.ended(choice);
+    assert.match((await s.call("POST", `/api/jobs/${choice}/pull-request`)).error, /completed task/);
+  });
+
+  test("the worker runs the tests again, when the user wants it", async (t) => {
+    const s = await setup(t, { flags: ["--check-on-worker"], testScript: 'node test.js && node -e "if (process.env.ON_WORKER && require(\'fs\').existsSync(\'fail\')) process.exit(1)"' });
+    const id = await s.add("Repair it");
+    const card = await s.ended(id);
+    assert.equal(card.column, "done", card.note);
+    assert.deepEqual(card.checks, { passed: 2, total: 2 });
+    assert.deepEqual(fs.readdirSync(path.join(s.workerDir, id)), []);
+
+    fs.writeFileSync(path.join(s.repo, "fail"), "");
+    s.git("add", "fail");
+    s.git("commit", "-qm", "Fail on the worker");
+    const other = await s.ended(await s.add("Repair it"));
+    assert.equal(other.column, "attention");
+    assert.match(other.note, /not on the worker/);
+  });
+
+  test("the limit messages of the agents give a time", () => {
+    const now = new Date(2026, 0, 5, 14, 0);
+    const minutes = (text) => { const at = readReset(text, now); return at && Math.round((Date.parse(at) - now) / 60_000); };
+    assert.equal(minutes("Try again in 1 day 2 hours 5 minutes."), 1565);
+    assert.equal(minutes("Rate limited, retry in 45s"), 1);
+    assert.equal(minutes("You've hit your limit · resets 3pm"), 60);
+    assert.equal(minutes("5-hour limit reached. Resets at 1:30 am"), 690);
+    assert.equal(minutes(`usage limit reached|${now.getTime() / 1000 + 600}`), 10);
+    assert.equal(minutes("Something else"), undefined);
+    assert.equal(readFailure("Pi", "429 Too many requests").stopped, "limit");
+    assert.equal(readFailure("Pi", "402 insufficient credits").stopped, "access");
+    assert.equal(readFailure("Pi", "This model has a token limit of 8000").stopped, undefined);
+  });
 
   test("an agent without a report goes to Needs attention, and one that costs too much stops", async (t) => {
     const s = await setup(t, { agent: "pi" });

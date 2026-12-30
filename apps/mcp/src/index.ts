@@ -118,6 +118,26 @@ const TOOLS = [
     },
   },
   {
+    name: "nightshift_set_allowance",
+    description:
+      "Set how many tokens an agent of the runner can use, so that Nightshift does not use the full plan of the user. Ask the user for the amount before the night starts. nightshift_board shows the agents, their use, and their allowance. At its allowance, an agent stops, its work is saved, and the next agent continues.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agent: { type: "string", description: "The name from nightshift_board, for example Claude Code." },
+        tokensPer5Hours: { type: "number", description: "The most tokens in 5 hours. Omit it for no allowance." },
+        tokensPerWeek: { type: "number", description: "The most tokens in 7 days. Omit it for no allowance." },
+      },
+      required: ["agent"],
+    },
+  },
+  {
+    name: "nightshift_open_pull_request",
+    description:
+      "Push the tested branch of a completed task and open a draft pull request, with the GitHub login on the user's computer. Call this only when the user asks for it.",
+    inputSchema: { type: "object", properties: { jobId: { type: "string" } }, required: ["jobId"] },
+  },
+  {
     name: "nightshift_decide_action",
     description:
       "Approve and execute (or reject) a staged external action from the Nightshift Morning Briefing (such as opening a Draft PR via the GitHub Connector).",
@@ -217,10 +237,10 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       return apiFetch("GET", "/api/briefing");
 
     case "nightshift_board": {
-      const board = (await apiFetch("GET", "/api/board")) as { cards: Array<{ column: string }>; repositories: string[] };
+      const board = (await apiFetch("GET", "/api/board")) as { cards: Array<{ column: string }>; repositories: string[]; agents: unknown[] };
       const columns: Record<string, unknown[]> = {};
       for (const card of board.cards) (columns[card.column] ??= []).push(card);
-      return { dashboardUrl: BASE_URL, repositories: board.repositories, columns };
+      return { dashboardUrl: BASE_URL, repositories: board.repositories, agents: board.agents, columns };
     }
 
     case "nightshift_job_status": {
@@ -228,6 +248,17 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       if (!jobId) throw new Error("jobId is required");
       return apiFetch("GET", `/api/jobs/${jobId}`);
     }
+
+    case "nightshift_set_allowance": {
+      const tokens = (value: unknown) => (typeof value === "number" ? Math.round(value) : null);
+      return apiFetch("PUT", `/api/agents/${encodeURIComponent(String(args.agent ?? ""))}/allowance`, {
+        fiveHours: tokens(args.tokensPer5Hours),
+        week: tokens(args.tokensPerWeek),
+      });
+    }
+
+    case "nightshift_open_pull_request":
+      return apiFetch("POST", `/api/jobs/${encodeURIComponent(String(args.jobId ?? ""))}/pull-request`);
 
     case "nightshift_decide_action": {
       const actionId = String(args.actionId ?? "").trim();

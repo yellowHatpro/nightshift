@@ -1,18 +1,19 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { BOARD_COLUMNS, CreateJobInputSchema, PrioritySchema, RunResultSchema, RunnerPollSchema, jobBranch, type ConnectorGrant, type JobEvent } from "@nightshift/core";
+import { BOARD_COLUMNS, CreateJobInputSchema, PrioritySchema, PullRequestResultSchema, RunResultSchema, RunnerPollSchema, jobBranch, type ConnectorGrant, type Job, type JobEvent } from "@nightshift/core";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import { buildBoard } from "./board.js";
+import { buildBoard, canOpenPr } from "./board.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftConfig } from "./config.js";
 import type { ConnectorGateway } from "./connectors/index.js";
 import type { NightshiftDB } from "./db.js";
 import type { PolicyAndBriefingService } from "./policy.js";
+import type { RepositoryJobs } from "./repository-job.js";
 import type { RunnerBroker } from "./runner-broker.js";
 import type { JobScheduler } from "./scheduler.js";
 import { isRunningOnSprite } from "./sprite-task.js";
@@ -27,6 +28,7 @@ export interface ApiDeps {
   policy: PolicyAndBriefingService;
   worker: WorkerClient;
   broker: RunnerBroker;
+  repositoryJobs: RepositoryJobs;
 }
 
 interface Issue {
@@ -51,6 +53,18 @@ const issueTask = (repo: string, issue: Issue) => ({
   source: "GitHub",
 });
 
+const TokensSchema = z.number().int().min(1000).max(1_000_000_000).nullish();
+const AllowanceSchema = z.object({ fiveHours: TokensSchema, week: TokensSchema });
+
+const pullRequestBody = (job: Job): string =>
+  [
+    job.summary,
+    job.choices.length > 0 && `## Choices\n${job.choices.map((x) => `- ${x.question} **${x.chosen}**`).join("\n")}`,
+    `The tests passed before Nightshift opened this pull request.${job.agent ? ` Agent: ${job.agent}.` : ""}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
 /** Wrong passwords that one client can send in one minute. */
 const MAX_WRONG = 10;
 const MAX_BODY = 12 * 1024 * 1024;
@@ -68,7 +82,7 @@ const MIME: Record<string, string> = {
 };
 
 export function createApiApp(deps: ApiDeps): Hono {
-  const { config, db, capabilities, connectors, scheduler, policy, worker, broker } = deps;
+  const { config, db, capabilities, connectors, scheduler, policy, worker, broker, repositoryJobs } = deps;
   const app = new Hono();
 
   const sameSecret = (given: string, expected: string): boolean => {
@@ -175,13 +189,14 @@ export function createApiApp(deps: ApiDeps): Hono {
 
   app.get("/api/board", (c) => {
     const model = connectors.statusSummary().find((x) => x.connector === "openrouter");
-    const board = buildBoard(db, broker.repositories());
+    const board = buildBoard(db, { whyWaits: (job) => repositoryJobs.whyWaits(job), onGitHub: broker.onGitHub() });
     // Without a model, only the tasks in a repository do real work. The others write prepared sample content.
     const sampleMode = model?.mode === "simulated";
     return c.json({
       ...board,
       cards: board.cards.map((card) => ({ ...card, sample: sampleMode && !card.repository })),
       repositories: broker.repositories(),
+      agents: broker.agents(),
       maxParallel: config.maxParallel,
     });
   });
@@ -219,6 +234,47 @@ export function createApiApp(deps: ApiDeps): Hono {
     if (!result.success) return c.json({ error: "Invalid run result", details: result.error.flatten() }, 400);
     if (!broker.finish(c.req.param("id"), result.data)) return c.json({ error: "This run is not active" }, 404);
     return c.json({ ok: true });
+  });
+
+  app.post("/api/runner/pull-requests/:id", async (c) => {
+    const result = PullRequestResultSchema.safeParse(await c.req.json());
+    if (!result.success) return c.json({ error: "Invalid pull request result" }, 400);
+    if (!broker.finishPullRequest(c.req.param("id"), result.data)) return c.json({ error: "Nobody waits for this answer" }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Sets how many tokens an agent can use. Null removes the allowance.
+  app.put("/api/agents/:name/allowance", async (c) => {
+    const name = c.req.param("name");
+    if (!broker.agents().some((a) => a.name === name)) return c.json({ error: "Nightshift does not know this agent" }, 404);
+    const allowance = AllowanceSchema.safeParse(await c.req.json());
+    if (!allowance.success) return c.json({ error: "Enter a number of tokens from 1,000 to 1,000,000,000" }, 400);
+    const { fiveHours, week } = allowance.data;
+    db.updateAgent(name, { allowance: { fiveHours: fiveHours ?? undefined, week: week ?? undefined } });
+    return c.json({ agent: broker.agents().find((a) => a.name === name) });
+  });
+
+  // The user asks for a draft pull request. The runner pushes the branch with the login on the user's computer.
+  app.post("/api/jobs/:id/pull-request", async (c) => {
+    const job = db.getJob(c.req.param("id"));
+    if (!job) return c.json({ error: "Job not found" }, 404);
+    if (job.pullRequest) return c.json({ pullRequest: job.pullRequest });
+    if (!canOpenPr(job, broker.onGitHub())) {
+      return c.json({ error: "This needs a completed task with changes, and a connected runner with a repository from GitHub" }, 409);
+    }
+    try {
+      const pullRequest = await broker.openPullRequest({
+        jobId: job.id,
+        repository: job.repository!.name,
+        title: job.title,
+        body: pullRequestBody(job),
+      });
+      db.updateJob(job.id, { pullRequest });
+      db.appendEvent({ jobId: job.id, level: "success", type: "pull_request", message: `${pullRequest.opened ? "Opened a draft pull request" : "Pushed the branch"}: ${pullRequest.url}` });
+      return c.json({ pullRequest });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 502);
+    }
   });
 
   app.post("/api/night/start", (c) => {
@@ -327,6 +383,7 @@ export function createApiApp(deps: ApiDeps): Hono {
     if (!job) return c.json({ error: "Job not found" }, 404);
     return c.json({
       job,
+      usage: db.listAgentUseForJob(id),
       tasks: db.listTasksForJob(id),
       artifacts: db.listArtifactsForJob(id),
       stagedActions: db.listStagedActions(id),

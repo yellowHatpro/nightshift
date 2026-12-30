@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  AgentUse,
   Artifact,
   Job,
   JobEvent,
@@ -12,6 +13,19 @@ import type {
   TaskNode,
   VerificationReport,
 } from "@nightshift/core";
+
+export interface AgentUseRecord extends Omit<AgentUse, "resetsAt"> {
+  runId: string;
+  jobId: string;
+  endedAt: string;
+}
+
+interface AgentRecord {
+  /** The plan of the agent is at its limit until this time. */
+  limitedUntil?: string;
+  needsAccess: boolean;
+  allowance: { fiveHours?: number; week?: number };
+}
 
 export class NightshiftDB {
   readonly db: DatabaseSync;
@@ -158,6 +172,26 @@ export class NightshiftDB {
         last_run_at TEXT,
         created_at TEXT NOT NULL
       );
+
+      -- What each agent used in each run, as the agent reported it.
+      CREATE TABLE IF NOT EXISTS agent_use (
+        run_id TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        tokens INTEGER NOT NULL,
+        cost_usd REAL NOT NULL,
+        stopped TEXT,
+        ended_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, agent)
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_use ON agent_use(agent, ended_at);
+
+      CREATE TABLE IF NOT EXISTS agents (
+        name TEXT PRIMARY KEY,
+        limited_until TEXT,
+        needs_access INTEGER NOT NULL DEFAULT 0,
+        allowance_json TEXT NOT NULL DEFAULT '{}'
+      );
     `);
   }
 
@@ -175,6 +209,7 @@ export class NightshiftDB {
       repository_json: "TEXT",
       changes_json: "TEXT",
       agent: "TEXT",
+      pull_request_json: "TEXT",
     };
     for (const [name, type] of Object.entries(columns)) {
       if (!existing.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
@@ -235,7 +270,7 @@ export class NightshiftDB {
           status = ?, spent_usd = ?, summary = ?, error = ?,
           started_at = ?, completed_at = ?, priority = ?, choices_json = ?, queued_at = ?, place_json = ?,
           changes_json = ?,
-          agent = ?
+          agent = ?, pull_request_json = ?
         WHERE id = ?`,
       )
       .run(
@@ -251,6 +286,7 @@ export class NightshiftDB {
         merged.place ? JSON.stringify(merged.place) : null,
         merged.changes ? JSON.stringify(merged.changes) : null,
         merged.agent ?? null,
+        merged.pullRequest ? JSON.stringify(merged.pullRequest) : null,
         id,
       );
   }
@@ -299,11 +335,66 @@ export class NightshiftDB {
       place: row.place_json ? JSON.parse(String(row.place_json)) : undefined,
       repository: row.repository_json ? JSON.parse(String(row.repository_json)) : undefined,
       agent: row.agent ? String(row.agent) : undefined,
+      pullRequest: row.pull_request_json ? JSON.parse(String(row.pull_request_json)) : undefined,
       changes: row.changes_json ? JSON.parse(String(row.changes_json)) : undefined,
       createdAt: String(row.created_at),
       startedAt: row.started_at ? String(row.started_at) : undefined,
       completedAt: row.completed_at ? String(row.completed_at) : undefined,
     };
+  }
+
+  // ---- Agents ----
+
+  saveAgentUse(u: AgentUseRecord): void {
+    queueMicrotask(() => this.events.emit("change"));
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO agent_use (run_id, job_id, agent, tokens, cost_usd, stopped, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(u.runId, u.jobId, u.agent, u.tokens, u.costUsd, u.stopped ?? null, u.endedAt);
+  }
+
+  /** The usage of one agent since a time, with the oldest first. */
+  listAgentUse(agent: string, since: string): AgentUseRecord[] {
+    return this.mapUse(this.db.prepare("SELECT * FROM agent_use WHERE agent = ? AND ended_at >= ? ORDER BY ended_at").all(agent, since));
+  }
+
+  listAgentUseForJob(jobId: string): AgentUseRecord[] {
+    return this.mapUse(this.db.prepare("SELECT * FROM agent_use WHERE job_id = ? ORDER BY ended_at, rowid").all(jobId));
+  }
+
+  private mapUse(rows: unknown[]): AgentUseRecord[] {
+    return (rows as Array<Record<string, unknown>>).map((r) => ({
+      runId: String(r.run_id),
+      jobId: String(r.job_id),
+      agent: String(r.agent),
+      tokens: Number(r.tokens),
+      costUsd: Number(r.cost_usd),
+      stopped: r.stopped ? (String(r.stopped) as AgentUseRecord["stopped"]) : undefined,
+      endedAt: String(r.ended_at),
+    }));
+  }
+
+  listAgentNames(): string[] {
+    return (this.db.prepare("SELECT name FROM agents ORDER BY name").all() as Array<{ name: string }>).map((r) => r.name);
+  }
+
+  getAgent(name: string): AgentRecord {
+    const row = this.db.prepare("SELECT * FROM agents WHERE name = ?").get(name) as Record<string, unknown> | undefined;
+    return {
+      limitedUntil: row?.limited_until ? String(row.limited_until) : undefined,
+      needsAccess: Boolean(row?.needs_access),
+      allowance: JSON.parse(String(row?.allowance_json ?? "{}")),
+    };
+  }
+
+  updateAgent(name: string, patch: Partial<AgentRecord>): void {
+    queueMicrotask(() => this.events.emit("change"));
+    const merged = { ...this.getAgent(name), ...patch };
+    this.db
+      .prepare("INSERT OR REPLACE INTO agents (name, limited_until, needs_access, allowance_json) VALUES (?, ?, ?, ?)")
+      .run(name, merged.limitedUntil ?? null, merged.needsAccess ? 1 : 0, JSON.stringify(merged.allowance));
   }
 
   // ---- Tasks ----

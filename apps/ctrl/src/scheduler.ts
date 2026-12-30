@@ -188,7 +188,8 @@ export class JobScheduler {
       this.activeJobs.add(next.id);
       this.db.updateJob(next.id, { place: undefined });
       void this.runJob(next.id).then((job) => {
-        this.settle(job);
+        // A job that waits for an agent did not end. It starts again from the queue.
+        if (job.status !== "QUEUED") this.settle(job);
         this.pump();
       });
     }
@@ -250,7 +251,7 @@ export class JobScheduler {
     if (to === "working" && from !== to && this.db.getJob(jobId)?.status === "QUEUED" && !this.isStarting(jobId)) {
       message =
         job.repository && !this.repositoryJobs?.canRun(job)
-          ? `This task starts when a runner offers ${job.repository.name}.`
+          ? (this.repositoryJobs?.whyWaits(job)?.note ?? "This task waits for a runner.")
           : "All places are in use. This task starts when a place is free.";
     }
     return { message };
@@ -304,7 +305,7 @@ export class JobScheduler {
     for (const a of this.db.listStagedActions(job.id)) {
       if (a.status === "PENDING_APPROVAL") this.db.updateStagedAction(a.id, "REJECTED", "The job runs again");
     }
-    this.db.updateJob(job.id, { choices: [], changes: undefined, summary: undefined, spentUsd: 0, startedAt: undefined });
+    this.db.updateJob(job.id, { choices: [], changes: undefined, pullRequest: undefined, summary: undefined, spentUsd: 0, startedAt: undefined });
   }
 
   /** Keeps a job in a column where work does not run. Work in progress stops. */

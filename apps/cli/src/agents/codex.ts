@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { cleanEnv, runCommand } from "../process.js";
-import { publicError, readReport, REPORT_SCHEMA, RULES, type Agent } from "./agent.js";
+import { NO_REPORT, readFailure, readReport, REPORT_SCHEMA, RULES, type Agent } from "./agent.js";
 import { describe } from "./describe.js";
 
 interface CodexEvent {
   type: string;
   message?: string;
+  usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number };
   error?: { message?: string };
   item?: { type: string; text?: string; command?: string; changes?: Array<{ path: string }> };
 }
@@ -21,7 +22,7 @@ export const codex: Agent = {
     return res.stdout.trim().replace(/^codex(-cli)?\s+/i, "");
   },
 
-  async run({ folder, scratch, prompt, timeoutMs, model, signal, onActivity }) {
+  async run({ folder, scratch, prompt, timeoutMs, model, signal, onActivity, onUse }) {
     const schema = path.join(scratch, "report.json");
     fs.writeFileSync(schema, JSON.stringify(REPORT_SCHEMA));
     const args = [
@@ -50,7 +51,12 @@ export const codex: Agent = {
         const event = JSON.parse(line) as CodexEvent;
         const { item } = event;
         if (event.type === "turn.failed" || event.type === "error") failure = event.error?.message ?? event.message ?? "error";
-        if (event.type === "turn.completed") failure = undefined;
+        if (event.type === "turn.completed") {
+          failure = undefined;
+          // Codex counts cached input as input. It reports tokens at the end only, and no price.
+          const { input_tokens = 0, cached_input_tokens = 0, output_tokens = 0 } = event.usage ?? {};
+          onUse(Math.max(0, input_tokens - cached_input_tokens) + output_tokens, 0);
+        }
         if (event.type === "item.started" && item?.command) onActivity(describe("bash", { command: item.command }, folder));
         if (event.type !== "item.completed") return;
         if (item?.type === "agent_message") message = item.text ?? "";
@@ -58,10 +64,9 @@ export const codex: Agent = {
       },
     });
 
+    if (res.timedOut) return { ...NO_REPORT, timedOut: true };
     if (!failure && (res.code !== 0 || !message)) failure = res.output.trim().slice(-800);
-    const error = res.timedOut || failure === undefined ? undefined : publicError("Codex", failure);
-    const report = error || res.timedOut ? { summary: "", choices: [], stoppedBefore: "" } : readReport(message);
-    // Codex reports tokens, not a price.
-    return { ...report, costUsd: 0, timedOut: res.timedOut, error };
+    if (failure !== undefined) return { ...NO_REPORT, timedOut: false, ...readFailure("Codex", failure) };
+    return { ...readReport(message), timedOut: false };
   },
 };

@@ -2,9 +2,18 @@ import crypto from "node:crypto";
 import { jobBranch, type ExecutionPlan, type Job, type RunResult, type TaskNode } from "@nightshift/core";
 import { makeChoice } from "./agent-loop.js";
 import type { NightshiftDB } from "./db.js";
-import type { RunnerBroker } from "./runner-broker.js";
+import type { Progress, RunnerBroker } from "./runner-broker.js";
+import type { WorkerClient } from "./worker-client.js";
 
 const MAX_ATTEMPTS = 2;
+/** A task that waits for an agent this many times moves aside, so it cannot repeat without an end. */
+const MAX_WAITS = 12;
+const WORKER_CHECK_MS = 5 * 60_000;
+const STOPPED = {
+  limit: "reached the limit of its plan",
+  allowance: "used its allowance",
+  access: "had no login or no credit",
+} as const;
 const CLEAR = { outputSummary: undefined, error: undefined, completedAt: undefined };
 
 /** Every repository job has the same two steps. The agent plans its own work inside the first step. */
@@ -29,10 +38,20 @@ export class RepositoryJobs {
   constructor(
     private readonly db: NightshiftDB,
     private readonly broker: RunnerBroker,
+    private readonly worker: Pick<WorkerClient, "writeFile" | "exec">,
   ) {}
 
   canRun(job: Job): boolean {
-    return Boolean(job.repository && this.broker.repositories().includes(job.repository.name));
+    return Boolean(job.repository && this.broker.canRun(job.repository.name));
+  }
+
+  /** Why a waiting job cannot start now. */
+  whyWaits(job: Job): { note: string; until?: string } | undefined {
+    if (!job.repository || this.canRun(job)) return undefined;
+    const until = this.broker.waitsUntil(job.repository.name);
+    return until
+      ? { note: "Every agent is at its limit.", until }
+      : { note: `Waits for a runner. In ${job.repository.name}, run: nightshift runner` };
   }
 
   onReady(handler: () => void): void {
@@ -72,8 +91,7 @@ export class RepositoryJobs {
             timeLimitSec: Math.max(1, (deadline - Date.now()) / 1000),
             budgetUsd: Math.max(0.01, job.constraints.maxBudgetUsd - spent),
           },
-          (agent) => this.db.updateJob(jobId, { agent }),
-          ({ step, activity }) => this.showProgress(jobId, step === "change" ? change : check, change.id, activity),
+          (progress) => this.showProgress(jobId, progress.step === "change" ? change : check, change.id, progress),
         );
       } catch (err) {
         if (isStopped()) return this.db.getJob(jobId)!;
@@ -83,6 +101,7 @@ export class RepositoryJobs {
       this.save(jobId, change.id, attempt, result);
       if (isStopped()) return this.db.getJob(jobId)!;
       if (result.error) return this.fail(jobId, change.id, result.error);
+      if (result.waits) return this.waitForAgent(jobId, change.id);
       if (result.timedOut) {
         this.db.updateTask(change.id, { status: "PENDING", outputSummary: result.summary || undefined });
         return this.end(jobId, {
@@ -109,18 +128,26 @@ export class RepositoryJobs {
       }
 
       const { command, passed, output, durationMs } = result.test;
+      const onWorker = passed && result.onWorker ? await this.checkOnWorker(jobId, command, result.onWorker, deadline) : undefined;
+      if (isStopped()) return this.db.getJob(jobId)!;
       this.db.insertVerification({
         id: `ver_${crypto.randomBytes(4).toString("hex")}`,
         jobId,
         taskId: check.id,
         attempt,
         passed,
-        deterministicChecks: [{ name: command, type: "shell_exit_zero", passed, evidence: output || "No output." }],
+        deterministicChecks: [
+          { name: command, type: "shell_exit_zero", passed, evidence: output || "No output." },
+          ...(onWorker ? [{ name: `${command} on the worker`, type: "shell_exit_zero", ...onWorker }] : []),
+        ],
         createdAt: new Date().toISOString(),
       });
+      if (onWorker && !onWorker.passed) {
+        return this.fail(jobId, check.id, `The tests passed on your computer, but not on the worker. The work is on branch ${jobBranch(jobId)}.`);
+      }
       const checked = { attempts: attempt, startedAt: testStart, completedAt: new Date().toISOString() };
       if (passed) {
-        this.db.updateTask(check.id, { ...checked, status: "SUCCEEDED", outputSummary: `The tests passed in ${(durationMs / 1000).toFixed(1)} s.` });
+        this.db.updateTask(check.id, { ...checked, status: "SUCCEEDED", outputSummary: `The tests passed in ${(durationMs / 1000).toFixed(1)} s${onWorker ? ", and again on the worker" : ""}.` });
         return this.end(jobId, { status: "COMPLETED", summary: result.summary });
       }
       feedback = `The command "${command}" failed after your last change:\n${output.slice(-6000)}`;
@@ -133,7 +160,48 @@ export class RepositoryJobs {
     }
   }
 
-  private showProgress(jobId: string, task: TaskNode, changeId: string, activity: string): void {
+  /** Puts the job back in the queue. It continues from its branch when an agent can work again. */
+  private waitForAgent(jobId: string, changeId: string): Job {
+    this.db.updateTask(changeId, { status: "PENDING", ...CLEAR });
+    const waits = this.db.listEventsForJob(jobId, 5000).filter((e) => e.type === "agent.waits").length;
+    if (waits >= MAX_WAITS) {
+      return this.end(jobId, {
+        status: "NEEDS_MORE_TIME",
+        summary: `This task waited ${MAX_WAITS} times for an agent. The work is saved on branch ${jobBranch(jobId)}.`,
+      });
+    }
+    this.db.updateJob(jobId, { status: "QUEUED" });
+    this.log(jobId, changeId, "warn", "agent.waits", "Every agent is at its limit. The work is saved, and it continues when an agent can work again.");
+    return this.db.getJob(jobId)!;
+  }
+
+  /** Runs the tests again on the worker, which has no login and none of the files of the user. */
+  private async checkOnWorker(
+    jobId: string,
+    command: string,
+    from: NonNullable<RunResult["onWorker"]>,
+    deadline: number,
+  ): Promise<{ passed: boolean; evidence: string }> {
+    if ("error" in from) return { passed: false, evidence: from.error };
+    try {
+      await this.worker.writeFile(jobId, "check.b64", from.archive);
+      const timeoutMs = Math.max(10_000, Math.min(WORKER_CHECK_MS, deadline - Date.now()));
+      const res = await this.worker.exec(
+        jobId,
+        // The files of the user do not stay on the worker.
+        `d="$PWD"; trap 'rm -rf "$d/check" "$d/check.b64"' EXIT; mkdir -p check && base64 -d < check.b64 | tar -xzf - -C check && cd check && (${command}\n)`,
+        undefined,
+        timeoutMs,
+      );
+      const output = `${res.stdout}\n${res.stderr}`.trim().slice(-8000) || "No output.";
+      return { passed: res.exitCode === 0 && !res.timedOut, evidence: res.timedOut ? `The time limit passed.\n${output}` : output };
+    } catch (err) {
+      return { passed: false, evidence: `The worker could not run the tests: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+
+  private showProgress(jobId: string, task: TaskNode, changeId: string, { activity, agent }: Progress): void {
+    if (agent && agent !== this.db.getJob(jobId)!.agent) this.db.updateJob(jobId, { agent });
     const current = this.db.getTask(task.id)!;
     if (current.status === "RUNNING" && current.outputSummary === (activity || undefined)) return;
     if (task.id !== changeId) {
@@ -151,13 +219,20 @@ export class RepositoryJobs {
     const job = this.db.getJob(jobId)!;
     const known = new Set(job.choices.map((c) => c.question));
     this.db.updateJob(jobId, {
-      spentUsd: Number((job.spentUsd + result.costUsd).toFixed(5)),
+      spentUsd: Number((job.spentUsd + result.usage.reduce((sum, u) => sum + u.costUsd, 0)).toFixed(5)),
+      // A short run can end before its first message.
+      agent: result.usage.at(-1)?.agent ?? job.agent,
       changes: result.changes ?? job.changes,
       choices: [
         ...job.choices,
         ...result.choices.filter((c) => !known.has(c.question)).map((c) => makeChoice(c.question, c.chosen, c.alternatives)),
       ],
     });
+    for (const [i, { agent, stopped }] of result.usage.entries()) {
+      if (!stopped) continue;
+      const next = result.usage[i + 1]?.agent;
+      this.log(jobId, taskId, "warn", "agent.stopped", `${agent} ${STOPPED[stopped]}.${next ? ` ${next} continued its work.` : ""}`);
+    }
     if (!result.diff) return;
     // One record for each job. A new attempt replaces it.
     this.db.insertArtifact({

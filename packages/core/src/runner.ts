@@ -8,6 +8,7 @@ import { z } from "zod";
 
 const JobIdSchema = z.string().regex(/^job_[0-9a-f]{8}$/);
 export const REPOSITORY_NAME = /^[\w-][\w.-]{0,99}$/;
+const AgentNameSchema = z.string().min(1).max(40);
 export const jobBranch = (jobId: string): string => `nightshift/${jobId}`;
 
 export const RunRequestSchema = z.object({
@@ -29,15 +30,68 @@ export type RunRequest = z.infer<typeof RunRequestSchema>;
 
 export const RunnerPollSchema = z.object({
   runnerId: z.string().min(8).max(80),
-  /** The agent that does the work of this runner. */
-  agent: z.string().min(1).max(40),
+  /** The agents of this runner. The first one that can work does the work. */
+  agents: z.array(AgentNameSchema).min(1).max(10),
   repositories: z.array(z.string().regex(REPOSITORY_NAME)).min(1).max(50),
+  /** The repositories that come from GitHub, so this runner can open a pull request. */
+  onGitHub: z.array(z.string().regex(REPOSITORY_NAME)).max(50).default([]),
   runs: z
-    .array(z.object({ id: z.string().max(80), step: z.enum(["change", "check"]), activity: z.string().max(300) }))
+    .array(
+      z.object({
+        id: z.string().max(80),
+        step: z.enum(["change", "check"]),
+        activity: z.string().max(300),
+        agent: AgentNameSchema.optional(),
+        /** Tokens that the current agent used in this run until now. */
+        tokens: z.number().int().nonnegative().default(0),
+      }),
+    )
     .max(50)
     .default([]),
 });
 export type RunnerPoll = z.infer<typeof RunnerPollSchema>;
+
+export interface PullRequestOrder {
+  id: string;
+  jobId: string;
+  repository: string;
+  title: string;
+  body: string;
+}
+
+export interface RunnerOrders {
+  start: RunRequest[];
+  /** Runs that must stop. */
+  stop: string[];
+  /** Agents of this runner that are at a limit, so they must not work now. */
+  paused: Array<{ agent: string; why: "limit" | "allowance" }>;
+  pullRequests: PullRequestOrder[];
+}
+
+export const PullRequestSchema = z.object({
+  url: z.string().max(500).regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/[\w./?=&%-]+$/),
+  /** False when the branch is on GitHub, but the user must open the pull request there. */
+  opened: z.boolean(),
+});
+export type PullRequest = z.infer<typeof PullRequestSchema>;
+export const PullRequestResultSchema = z.union([PullRequestSchema, z.object({ error: z.string().min(1).max(2000) })]);
+export type PullRequestResult = z.infer<typeof PullRequestResultSchema>;
+
+/** What one agent used in one run. The agent reports the numbers. Tokens do not include cached input. */
+export const AgentUseSchema = z.object({
+  agent: AgentNameSchema,
+  tokens: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative(),
+  /**
+   * Why the agent could not finish.
+   * limit: the plan of the agent is at its limit. allowance: the allowance of the user is used.
+   * access: the agent has no login or no credit.
+   */
+  stopped: z.enum(["limit", "allowance", "access"]).optional(),
+  /** When the limit of the plan ends, if the agent said so. */
+  resetsAt: z.string().datetime().optional(),
+});
+export type AgentUse = z.infer<typeof AgentUseSchema>;
 
 export const ChangeSetSchema = z.object({
   branch: z.string().max(200),
@@ -49,7 +103,8 @@ export type ChangeSet = z.infer<typeof ChangeSetSchema>;
 
 export const RunResultSchema = z.object({
   summary: z.string().max(8000).default(""),
-  costUsd: z.number().nonnegative().default(0),
+  /** All the agents that worked in this run, in order. */
+  usage: z.array(AgentUseSchema).max(10).default([]),
   choices: z
     .array(z.object({ question: z.string(), chosen: z.string(), alternatives: z.array(z.string()).default([]) }))
     .max(50)
@@ -63,6 +118,10 @@ export const RunResultSchema = z.object({
     .object({ command: z.string().max(1000), passed: z.boolean(), output: z.string().max(20_000), durationMs: z.number() })
     .optional(),
   timedOut: z.boolean().default(false),
+  /** True when every agent is at a limit. The work is saved, and it continues when an agent can work again. */
+  waits: z.boolean().default(false),
+  /** Set when the user wants a second test run on the worker. The archive is the branch, as a tar.gz file in Base64. */
+  onWorker: z.union([z.object({ archive: z.string().min(1).max(7_000_000) }), z.object({ error: z.string().max(500) })]).optional(),
   /** Set when the agent could not do the work, for example when it is not logged in. */
   error: z.string().max(4000).optional(),
 });

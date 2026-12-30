@@ -1,81 +1,194 @@
 import crypto from "node:crypto";
-import type { RunRequest, RunResult, RunnerPoll } from "@nightshift/core";
+import type { PullRequest, PullRequestOrder, PullRequestResult, RunRequest, RunResult, RunnerOrders, RunnerPoll } from "@nightshift/core";
+import type { AgentLimits, AgentState } from "./agent-limits.js";
 
-type Progress = Pick<RunnerPoll["runs"][number], "step" | "activity">;
+export type Progress = RunnerPoll["runs"][number];
 
 interface Run {
   request: RunRequest;
   /** The runner that does the work. Not set until a runner takes the run. */
   runnerId?: string;
-  onStart: (agent: string) => void;
+  progress?: Progress;
   onProgress: (progress: Progress) => void;
   resolve: (result: RunResult) => void;
   reject: (error: Error) => void;
 }
 
+interface OpenOrder {
+  order: PullRequestOrder;
+  sent: boolean;
+  promise: Promise<PullRequest>;
+  settle: (result: PullRequestResult) => void;
+}
+
+type Runner = Pick<RunnerPoll, "agents" | "repositories" | "onGitHub"> & { seenAt: number };
+
+const newId = (kind: string) => `${kind}_${crypto.randomBytes(8).toString("hex")}`;
+
 /** Connects jobs to the Local Runners. A runner asks for work, and the control service never calls it. */
 export class RunnerBroker {
-  private readonly runners = new Map<string, { repositories: string[]; seenAt: number }>();
+  private readonly runners = new Map<string, Runner>();
   private readonly runs = new Map<string, Run>();
+  /** The jobs of the runs that the user stopped. Their usage still counts. */
+  private readonly stopped = new Map<string, string>();
+  private readonly orders = new Map<string, OpenOrder>();
   private readonly readyHandlers: Array<() => void> = [];
+  private ready = "";
 
   /** A runner that is silent for `lostAfterMs` counts as stopped. */
-  constructor(private readonly lostAfterMs = 60_000) {
-    setInterval(() => this.dropLostRunners(), Math.min(5_000, lostAfterMs / 2)).unref();
+  constructor(
+    private readonly limits: AgentLimits,
+    private readonly lostAfterMs = 60_000,
+    private readonly answerMs = 55_000,
+  ) {
+    setInterval(() => {
+      this.dropLostRunners();
+      this.checkReady();
+    }, Math.min(5_000, lostAfterMs / 2)).unref();
   }
 
-  /** Calls the handler when a runner offers a repository that was not available before. */
+  /** Calls the handler when a repository can get work that could not get work before. */
   onReady(handler: () => void): void {
     this.readyHandlers.push(handler);
   }
 
   repositories(): string[] {
+    return this.offered((r) => r.repositories);
+  }
+
+  /** The repositories in which a runner can open a pull request. */
+  onGitHub(): string[] {
+    return this.offered((r) => r.onGitHub);
+  }
+
+  /** True when a runner offers the repository, and one of its agents is not at a limit. */
+  canRun(repository: string): boolean {
     this.dropLostRunners();
-    return [...new Set([...this.runners.values()].flatMap((r) => r.repositories))].sort();
+    return this.runnersFor(repository).some((r) => r.agents.some((a) => !this.pausedState(a)));
+  }
+
+  /** When the first agent for this repository can work again. Undefined when no runner offers it, or when an agent can work now. */
+  waitsUntil(repository: string): string | undefined {
+    const times = this.runnersFor(repository).flatMap((r) => r.agents.map((a) => this.pausedState(a)?.until));
+    return times.length > 0 && times.every((t) => t !== undefined) ? times.sort()[0] : undefined;
+  }
+
+  agents(): AgentState[] {
+    return this.limits.list(this.offered((r) => r.agents, false), (a) => this.tokensInProgress(a));
   }
 
   /** Waits for a runner to take the work and to finish it. */
-  run(request: Omit<RunRequest, "id">, onStart: Run["onStart"], onProgress: Run["onProgress"]): Promise<RunResult> {
-    const id = `run_${crypto.randomBytes(8).toString("hex")}`;
+  run(request: Omit<RunRequest, "id">, onProgress: Run["onProgress"]): Promise<RunResult> {
+    const id = newId("run");
     return new Promise((resolve, reject) => {
-      this.runs.set(id, { request: { ...request, id }, onStart, onProgress, resolve, reject });
+      this.runs.set(id, { request: { ...request, id }, onProgress, resolve, reject });
     });
   }
 
   /** Stops the run of a job. The runner learns this at its next poll, because the run is then unknown. */
   stop(jobId: string): void {
     for (const [id, run] of this.runs) {
-      if (run.request.jobId === jobId) this.fail(id, "The run was stopped");
+      if (run.request.jobId !== jobId) continue;
+      this.stopped.set(id, jobId);
+      this.fail(id, "The run was stopped");
     }
+    for (const id of [...this.stopped.keys()].slice(0, -100)) this.stopped.delete(id);
   }
 
-  poll({ runnerId, agent, repositories, runs }: RunnerPoll): { start: RunRequest[]; stop: string[] } {
-    const before = this.repositories();
-    this.runners.set(runnerId, { repositories, seenAt: Date.now() });
-    if (repositories.some((r) => !before.includes(r))) for (const handler of this.readyHandlers) handler();
-
+  poll({ runnerId, agents, repositories, onGitHub, runs }: RunnerPoll): RunnerOrders {
+    this.runners.set(runnerId, { agents, repositories, onGitHub, seenAt: Date.now() });
     const stop: string[] = [];
-    for (const { id, step, activity } of runs) {
-      const run = this.runs.get(id);
-      if (run?.runnerId === runnerId) run.onProgress({ step, activity });
-      else stop.push(id);
+    for (const progress of runs) {
+      const run = this.runs.get(progress.id);
+      if (run?.runnerId === runnerId) {
+        run.progress = progress;
+        run.onProgress(progress);
+      } else stop.push(progress.id);
     }
+    this.checkReady();
+
+    const paused = agents.flatMap((agent) => {
+      const state = this.pausedState(agent);
+      return state ? [{ agent, why: state.why }] : [];
+    });
     const start: RunRequest[] = [];
     for (const run of this.runs.values()) {
       if (run.runnerId || !repositories.includes(run.request.repository)) continue;
       run.runnerId = runnerId;
-      run.onStart(agent);
       start.push(run.request);
     }
-    return { start, stop };
+    const pullRequests: PullRequestOrder[] = [];
+    for (const open of this.orders.values()) {
+      if (open.sent || !onGitHub.includes(open.order.repository)) continue;
+      open.sent = true;
+      pullRequests.push(open.order);
+    }
+    return { start, stop, paused, pullRequests };
   }
 
   finish(id: string, result: RunResult): boolean {
     const run = this.runs.get(id);
-    if (!run) return false;
+    const jobId = run?.request.jobId ?? this.stopped.get(id);
+    if (!jobId) return false;
+    this.limits.record(id, jobId, result.usage);
+    this.stopped.delete(id);
     this.runs.delete(id);
-    run.resolve(result);
+    run?.resolve(result);
     return true;
+  }
+
+  /** Asks a runner to push the branch of a job and to open a draft pull request. A second call for the same job gets the same answer. */
+  openPullRequest(order: Omit<PullRequestOrder, "id">): Promise<PullRequest> {
+    for (const open of this.orders.values()) if (open.order.jobId === order.jobId) return open.promise;
+    const id = newId("pr");
+    let settle!: OpenOrder["settle"];
+    const promise = new Promise<PullRequest>((resolve, reject) => {
+      const timer = setTimeout(
+        () => settle({ error: "The runner did not answer in time. Look at the pull requests on GitHub before you try again." }),
+        this.answerMs,
+      );
+      settle = (result) => {
+        clearTimeout(timer);
+        this.orders.delete(id);
+        if ("error" in result) reject(new Error(result.error));
+        else resolve(result);
+      };
+    });
+    this.orders.set(id, { order: { ...order, id }, sent: false, promise, settle });
+    return promise;
+  }
+
+  finishPullRequest(id: string, result: PullRequestResult): boolean {
+    const open = this.orders.get(id);
+    open?.settle(result);
+    return Boolean(open);
+  }
+
+  private pausedState(agent: string): AgentState["paused"] {
+    return this.limits.paused(agent, this.tokensInProgress(agent));
+  }
+
+  private tokensInProgress(agent: string): number {
+    let tokens = 0;
+    for (const { progress } of this.runs.values()) if (progress?.agent === agent) tokens += progress.tokens;
+    return tokens;
+  }
+
+  private runnersFor(repository: string): Runner[] {
+    return [...this.runners.values()].filter((r) => r.repositories.includes(repository));
+  }
+
+  private offered(names: (runner: Runner) => string[], sorted = true): string[] {
+    this.dropLostRunners();
+    const all = [...new Set([...this.runners.values()].flatMap(names))];
+    return sorted ? all.sort() : all;
+  }
+
+  private checkReady(): void {
+    const now = this.repositories().filter((r) => this.canRun(r)).join("\n");
+    if (now === this.ready) return;
+    this.ready = now;
+    for (const handler of this.readyHandlers) handler();
   }
 
   private fail(id: string, message: string): void {
@@ -90,8 +203,7 @@ export class RunnerBroker {
       if (now - runner.seenAt > this.lostAfterMs) this.runners.delete(id);
     }
     for (const [id, run] of this.runs) {
-      const offered = [...this.runners.values()].some((r) => r.repositories.includes(run.request.repository));
-      if (run.runnerId ? !this.runners.has(run.runnerId) : !offered) {
+      if (run.runnerId ? !this.runners.has(run.runnerId) : this.runnersFor(run.request.repository).length === 0) {
         this.fail(id, "The runner on your computer stopped. Start it again, then continue this task.");
       }
     }

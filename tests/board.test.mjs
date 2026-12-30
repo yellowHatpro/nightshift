@@ -180,7 +180,8 @@ test("the API needs the password on a Sprite and refuses other websites", async 
   const { db, scheduler, add } = setup();
   const make = (over) =>
     createApiApp({
-      broker: { repositories: () => [] },
+      broker: { repositories: () => [], onGitHub: () => [], agents: () => [] },
+      repositoryJobs: { whyWaits: () => undefined },
       config: { password: "a-long-test-password", webhookSecret: "", webDistDir: "/nope", maxParallel: 3, ...over },
       db,
       scheduler,

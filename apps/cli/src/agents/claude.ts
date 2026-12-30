@@ -1,5 +1,5 @@
 import { cleanEnv, runCommand } from "../process.js";
-import { budgetError, publicError, REPORT_SCHEMA, RULES, type Agent, type Report } from "./agent.js";
+import { NO_REPORT, overBudget, readFailure, REPORT_SCHEMA, RULES, type Agent, type Failure, type Report } from "./agent.js";
 import { describe } from "./describe.js";
 
 const SETTINGS = {
@@ -9,10 +9,20 @@ const SETTINGS = {
   sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false },
 };
 
+interface Usage {
+  input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  output_tokens?: number;
+}
+
+const count = (u: Usage = {}) => (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0);
+
 interface StreamMessage {
   type: string;
   subtype?: string;
-  message?: { content?: Array<{ type: string; name?: string; input?: Record<string, unknown> }> };
+  message?: { id?: string; usage?: Usage; content?: Array<{ type: string; name?: string; input?: Record<string, unknown> }> };
+  usage?: Usage;
+  rate_limit_info?: { status?: string; resetsAt?: number };
   is_error?: boolean;
   result?: string;
   errors?: string[];
@@ -20,9 +30,9 @@ interface StreamMessage {
   structured_output?: Partial<Report>;
 }
 
-function errorText(result: StreamMessage): string {
-  if (result.subtype === "error_max_budget_usd") return budgetError("Claude Code");
-  return publicError("Claude Code", result.result || result.errors?.join(" ") || result.subtype || "");
+function failureOf(result: StreamMessage): Failure {
+  if (result.subtype === "error_max_budget_usd") return overBudget("Claude Code");
+  return readFailure("Claude Code", result.result || result.errors?.join(" ") || result.subtype || "");
 }
 
 export const claudeCode: Agent = {
@@ -35,8 +45,11 @@ export const claudeCode: Agent = {
     return res.stdout.trim();
   },
 
-  async run({ folder, prompt, timeoutMs, budgetUsd, model, signal, onActivity }) {
+  async run({ folder, prompt, timeoutMs, budgetUsd, model, signal, onActivity, onUse }) {
     let last: StreamMessage | undefined;
+    let limit: StreamMessage["rate_limit_info"];
+    // One message can come in more than one part, and each part has the same usage.
+    const used = new Map<string, number>();
     const args = [
       "--print",
       "--output-format=stream-json",
@@ -60,27 +73,35 @@ export const claudeCode: Agent = {
       signal,
       onLine: (line) => {
         const message = JSON.parse(line) as StreamMessage;
-        if (message.type === "result") last = message;
+        if (message.type === "rate_limit_event") limit = message.rate_limit_info;
+        if (message.type === "result") {
+          last = message;
+          onUse(count(message.usage), message.total_cost_usd ?? 0);
+        } else if (message.message?.id && message.message.usage) {
+          used.set(message.message.id, count(message.message.usage));
+          onUse([...used.values()].reduce((a, b) => a + b, 0), 0);
+        }
         for (const part of (message.type === "assistant" && message.message?.content) || []) {
           if (part.type === "tool_use") onActivity(describe(part.name ?? "", part.input ?? {}, folder));
         }
       },
     });
 
-    const report = last?.structured_output;
+    if (res.timedOut) return { ...NO_REPORT, timedOut: true };
+    if (!last) return { ...NO_REPORT, timedOut: false, ...readFailure("Claude Code", `No result (exit code ${res.code}). ${res.output.trim().slice(-800)}`) };
+    if (last.is_error || last.subtype !== "success") {
+      const failure = failureOf(last);
+      // The event has the exact time, and the text has only the hour.
+      if (limit?.status === "rejected" && !failure.stopped) failure.stopped = "limit";
+      if (failure.stopped === "limit" && limit?.resetsAt) failure.resetsAt = new Date(limit.resetsAt * 1000).toISOString();
+      return { ...NO_REPORT, timedOut: false, ...failure };
+    }
+    const report = last.structured_output;
     return {
-      summary: report?.summary ?? (last?.is_error ? "" : (last?.result ?? "")),
+      summary: report?.summary ?? last.result ?? "",
       choices: report?.choices ?? [],
       stoppedBefore: report?.stoppedBefore?.trim() ?? "",
-      costUsd: last?.total_cost_usd ?? 0,
-      timedOut: res.timedOut,
-      error: res.timedOut
-        ? undefined
-        : !last
-          ? `Claude Code ended with no result (exit code ${res.code}). ${res.output.trim().slice(-800)}`
-          : last.is_error || last.subtype !== "success"
-            ? errorText(last)
-            : undefined,
+      timedOut: false,
     };
   },
 };
