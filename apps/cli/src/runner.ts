@@ -31,6 +31,7 @@ interface Orders {
   stop: string[];
   paused: Array<{ agent: string; why: "limit" | "allowance" }>;
   pullRequests: Array<{ id: string; jobId: string; repository: string; title: string; body: string }>;
+  nextPollMs?: number;
 }
 
 interface AgentUse {
@@ -101,6 +102,8 @@ Each task works in a separate copy, on its own branch. Your folder does not chan
 
   --check-on-worker  Run the tests again on the Nightshift worker, which has no network and no login.
                      This sends the files of the branch to your worker. The tests must not need an installation.
+
+  --until-idle  Exit cleanly once all assigned tasks finish so the control Sprite can sleep immediately.
 
   --no-sandbox  Run pi or opencode without the sandbox of Nightshift. The agent can then change every file of your user.`;
 
@@ -271,6 +274,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
       model: { type: "string" },
       agent: { type: "string", multiple: true },
       "check-on-worker": { type: "boolean", default: false },
+      "until-idle": { type: "boolean", default: false },
       "no-sandbox": { type: "boolean", default: false },
       help: { type: "boolean", short: "h" },
     },
@@ -294,7 +298,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     const sandbox = agent.needsSandbox && !values["no-sandbox"];
     if (sandbox && !(await sandboxWorks())) {
       throw new Error(
-        `${agent.name} has no sandbox, and Nightshift cannot start its own here. It works on macOS, in a normal terminal. To run without a sandbox, add --no-sandbox.`,
+        `${agent.name} has no sandbox, and Nightshift cannot start its own here. It works on macOS (sandbox-exec) and Linux (bubblewrap/bwrap). To run without a sandbox, add --no-sandbox.`,
       );
     }
     agents.push({ agent, model, sandbox });
@@ -354,9 +358,13 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     await send("POST", `/api/runner/pull-requests/${id}`, result).catch((err: Error) => say(`Could not send the result: ${err.message}`));
   };
 
-  const idleMs = Number(process.env.NIGHTSHIFT_POLL_MS) || 3000;
+  const envPollMs = Number(process.env.NIGHTSHIFT_POLL_MS) || 0;
+  const defaultIdleMs = envPollMs || 3000;
   let connected: boolean | undefined;
+  let startedAny = false;
+  let idlePolls = 0;
   while (!quit.signal.aborted) {
+    let nextWaitMs = defaultIdleMs;
     try {
       const orders = await send<Orders>("POST", "/api/runner/poll", {
         runnerId,
@@ -373,13 +381,29 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
       for (const id of orders.stop) active.get(id)?.stop.abort();
       setup.paused = new Map(orders.paused.map((p) => [p.agent, p.why]));
       for (const run of active.values()) if (run.stopAgent && setup.paused.has(run.usage.at(-1)!.agent)) run.stopAgent.abort();
+      if (orders.start.length > 0) startedAny = true;
       orders.start.forEach(start);
       orders.pullRequests.forEach((order) => void openPr(order));
+
+      if (!envPollMs && typeof orders.nextPollMs === "number" && orders.nextPollMs >= 250) {
+        nextWaitMs = orders.nextPollMs;
+      }
+      if (values["until-idle"]) {
+        if (active.size === 0 && orders.start.length === 0 && orders.pullRequests.length === 0) {
+          idlePolls += 1;
+          if (startedAny || idlePolls >= 2) {
+            say("Shift complete and queue is idle. Exiting so Nightshift can sleep.");
+            process.exit(0);
+          }
+        } else {
+          idlePolls = 0;
+        }
+      }
     } catch (err) {
       if (connected !== false) say(`No connection to Nightshift, tries again: ${(err as Error).message}`);
       connected = false;
     }
-    await wait(active.size > 0 ? Math.min(1000, idleMs) : idleMs, quit.signal);
+    await wait(active.size > 0 ? Math.min(1000, nextWaitMs) : nextWaitMs, quit.signal);
   }
 
   say("Stops and saves the work.");

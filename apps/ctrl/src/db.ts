@@ -192,6 +192,14 @@ export class NightshiftDB {
         needs_access INTEGER NOT NULL DEFAULT 0,
         allowance_json TEXT NOT NULL DEFAULT '{}'
       );
+
+      -- Active Local Runner runs, persisted so a result still lands if ctrl restarts mid-run.
+      CREATE TABLE IF NOT EXISTS active_runs (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        runner_id TEXT,
+        created_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -813,5 +821,33 @@ export class NightshiftDB {
 
   markScheduleRan(id: string, iso: string): void {
     this.db.prepare("UPDATE schedules SET last_run_at = ? WHERE id = ?").run(iso, id);
+  }
+
+  // ---- Active Local Runner Runs ----
+
+  saveActiveRun(id: string, jobId: string, runnerId?: string): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO active_runs (id, job_id, runner_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(id, jobId, runnerId ?? null, new Date().toISOString());
+  }
+
+  takeActiveRun(id: string): string | null {
+    const row = this.db.prepare("SELECT job_id FROM active_runs WHERE id = ?").get(id) as
+      | { job_id: string }
+      | undefined;
+    if (!row) return null;
+    this.db.prepare("DELETE FROM active_runs WHERE id = ?").run(id);
+    return row.job_id;
+  }
+
+  deleteActiveRun(id: string): void {
+    this.db.prepare("DELETE FROM active_runs WHERE id = ?").run(id);
+  }
+
+  deleteActiveRunsForJob(jobId: string): void {
+    this.db.prepare("DELETE FROM active_runs WHERE job_id = ?").run(jobId);
   }
 }

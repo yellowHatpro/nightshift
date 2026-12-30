@@ -24,8 +24,15 @@ const worker = new WorkerClient(config.workerUrl, config.workerKey);
 const planner = new DagPlanner(connectors);
 const executor = new TaskExecutor(db, worker, connectors);
 const verifier = new TaskVerifier(worker, connectors);
-const broker = new RunnerBroker(new AgentLimits(db));
-const repositoryJobs = new RepositoryJobs(db, broker, worker);
+const onSprite = isRunningOnSprite();
+const broker = new RunnerBroker(
+  new AgentLimits(db),
+  onSprite ? 150_000 : 60_000,
+  55_000,
+  db,
+  onSprite ? 45_000 : 3_000,
+);
+const repositoryJobs = new RepositoryJobs(db, broker, worker, connectors);
 const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker, config.maxParallel, repositoryJobs);
 const policy = new PolicyAndBriefingService(db, connectors);
 

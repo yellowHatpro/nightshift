@@ -66,6 +66,8 @@ export interface RunnerOrders {
   /** Agents of this runner that are at a limit, so they must not work now. */
   paused: Array<{ agent: string; why: "limit" | "allowance" }>;
   pullRequests: PullRequestOrder[];
+  /** Suggested wait before the next poll. Longer when idle so a Sprite can sleep. */
+  nextPollMs?: number;
 }
 
 export const PullRequestSchema = z.object({

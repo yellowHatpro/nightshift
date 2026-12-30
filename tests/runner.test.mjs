@@ -448,19 +448,107 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
   });
 
   test("the sandbox blocks writes outside the copy, and reads of keys", async (t) => {
-    if (!(await sandboxWorks())) return t.skip("This computer cannot start the sandbox here. Use macOS and a normal terminal.");
+    if (!(await sandboxWorks())) return t.skip("This computer cannot start the sandbox here. Use macOS or Linux with bwrap.");
     const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nightshift-sandbox-")));
     const dirs = Object.fromEntries(["folder", "scratch", "state", "other"].map((name) => [name, path.join(tmp, name)]));
     for (const dir of Object.values(dirs)) fs.mkdirSync(dir);
-    const writable = [path.join(dirs.state, "auth.json")];
+    const authFile = path.join(dirs.state, "auth.json");
+    fs.writeFileSync(authFile, "{}");
+    const writable = [authFile];
     const run = (script) => {
       const [command, args] = sandboxed("/bin/sh", ["-c", script], { ...dirs, readable: dirs.state, writable });
       return spawnSync(command, args, { cwd: dirs.folder }).status === 0;
     };
-    assert.ok(run("echo x > a.txt && echo x > ../scratch/a.txt && echo x > ../state/auth.json.lock"));
+    if (process.platform === "darwin") {
+      assert.ok(run("echo x > a.txt && echo x > ../scratch/a.txt && echo x > ../state/auth.json.lock"));
+    } else {
+      assert.ok(run("echo x > a.txt && echo x > ../scratch/a.txt && echo x > ../state/auth.json"));
+    }
     assert.ok(!run("echo x > ../other/a.txt"));
     assert.ok(!run("echo x > ../state/settings.json"));
     // The names are enough. The test does not show or keep any content.
     for (const name of [".ssh", ".aws", ".claude"]) if (fs.existsSync(path.join(os.homedir(), name))) assert.ok(!run(`ls "${os.homedir()}/${name}"`), name);
+  });
+
+  test("persisted runs recover after ctrl restarts and OpenRouter connector reviews diffs", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nightshift-recover-"));
+    const dbPath = path.join(tmp, "nightshift.db");
+    const db1 = new NightshiftDB(dbPath);
+    const mockConnectors = {
+      statusSummary: () => [{ connector: "openrouter", mode: "sprite_gateway", endpoint: "http://sprite.internal/v1/gateway/openrouter/test" }],
+      chatCompletion: async () => ({
+        content: JSON.stringify({ score: 94, verdict: "PASS", findings: ["Clean diff, tests pass."] }),
+        model: "anthropic/claude-sonnet-4",
+        mode: "sprite_gateway",
+        estimatedCostUsd: 0.004,
+        tokensUsed: 320,
+      }),
+    };
+    const broker1 = new RunnerBroker(new AgentLimits(db1), 60_000, 55_000, db1, 45_000);
+    const jobId = "job_1234abcd";
+    db1.insertJob({
+      id: jobId,
+      title: "Recoverable fix",
+      objective: "Fix addition bug",
+      constraints: { maxBudgetUsd: 1.5, maxDurationSec: 300, maxTasks: 6, approvalMode: "stage_for_briefing" },
+      allowedConnectors: [{ connector: "openrouter", allowedEndpoints: ["POST /chat/*"], blockedEndpoints: [] }],
+      expectedDeliverables: [],
+      acceptanceCriteria: [],
+      trigger: { type: "on_demand" },
+      status: "RUNNING",
+      spentUsd: 0,
+      simulateFailureOnce: false,
+      priority: "normal",
+      repository: { name: "demo-repo" },
+      choices: [],
+      createdAt: new Date().toISOString(),
+    });
+    db1.insertTasks([
+      { id: "task_1", jobId, title: "Change the code", instructions: "Change", dependsOn: [], capabilityId: "software-engineer", runtime: "local_runner", connectorScopes: [], riskLevel: "WORKSPACE_WRITE", verifiers: [], attempts: 1, maxAttempts: 2, rollbackOnRetry: false, status: "RUNNING", spentUsd: 0 },
+      { id: "task_2", jobId, title: "Run the tests", instructions: "Test", dependsOn: ["task_1"], capabilityId: "software-engineer", runtime: "local_runner", connectorScopes: [], riskLevel: "WORKSPACE_WRITE", verifiers: [], attempts: 0, maxAttempts: 2, rollbackOnRetry: false, status: "PENDING", spentUsd: 0 },
+    ]);
+
+    // Idle poll advises longer backoff so a Sprite can sleep
+    const idleOrders = broker1.poll({ runnerId: "runner-alpha-1234", agents: ["Claude Code"], repositories: ["demo-repo"], onGitHub: [], runs: [] });
+    assert.equal(idleOrders.nextPollMs, 45_000);
+
+    // Start a run, capture its id, then simulate ctrl restart (fresh broker + repoJobs on same SQLite DB)
+    void broker1.run(
+      { jobId, repository: "demo-repo", title: "Recoverable fix", objective: "Fix addition bug", lastAttempt: false, timeLimitSec: 120, budgetUsd: 1.5 },
+      () => undefined,
+    );
+    const busyOrders = broker1.poll({ runnerId: "runner-alpha-1234", agents: ["Claude Code"], repositories: ["demo-repo"], onGitHub: [], runs: [] });
+    assert.equal(busyOrders.start.length, 1);
+    assert.equal(busyOrders.nextPollMs, 2_000);
+    const runId = busyOrders.start[0].id;
+    db1.close();
+
+    // Simulated restart: brand new DB handle, fresh RunnerBroker (empty RAM maps), fresh RepositoryJobs
+    const db2 = new NightshiftDB(dbPath);
+    const broker2 = new RunnerBroker(new AgentLimits(db2), 60_000, 55_000, db2, 45_000);
+    new RepositoryJobs(db2, broker2, { writeFile: async () => ({ path: "", bytes: 0 }), exec: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 }) }, mockConnectors);
+
+    const accepted = broker2.finish(runId, {
+      summary: "Fixed addition bug.",
+      usage: [{ agent: "Claude Code", tokens: 1200, costUsd: 0.02 }],
+      choices: [],
+      stoppedBefore: "",
+      changes: { branch: `nightshift/${jobId}`, files: [{ path: "sum.js", added: 1, removed: 1 }] },
+      diff: "+export const sum = (a, b) => a + b;\n",
+      test: { command: "npm test", passed: true, output: "ok", durationMs: 42 },
+      timedOut: false,
+      waits: false,
+    });
+    assert.equal(accepted, true);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const recoveredJob = db2.getJob(jobId);
+    assert.equal(recoveredJob.status, "COMPLETED");
+    const verifications = db2.listVerificationsForJob(jobId);
+    assert.equal(verifications.length, 1);
+    assert.equal(verifications[0].criticReview?.score, 94);
+    assert.equal(verifications[0].criticReview?.verdict, "PASS");
+    db2.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
   });
 });

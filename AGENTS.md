@@ -276,9 +276,8 @@ Remove an item when its fix and regression test land.
 - The limit messages of the agents are read from their text. They are tested with stand-ins, not with a real limit. Without a known time, an agent waits one hour.
 - Codex reports tokens only at the end of a run, so it can pass its allowance during one run.
 - A full run with a real model is confirmed for OpenCode only, without the sandbox. Claude Code, Codex, and Pi are not confirmed yet.
-- The macOS sandbox for OpenCode and Pi has a test, but the test skips where a sandbox cannot start. Linux has no sandbox for them.
-- In that sandbox, an agent can read most files of the user and has network access. Codex reports no price, so its cost limit has no effect.
-- A connected runner polls every few seconds, so it keeps the control Sprite awake.
+- The OS sandbox for OpenCode and Pi works on macOS (`sandbox-exec`) and Linux (`bwrap`, bubblewrap). In that sandbox, an agent can read non-private files of the user and has network access. Codex reports no price, so its cost limit has no effect.
+- On a Sprite, an idle runner backs off polling to 45 s (`nextPollMs`) so the Sprite can sleep between heartbeats, and `--until-idle` exits cleanly once the shift completes.
 - Without an LLM key, jobs without a repository write prepared sample content. Those engineering jobs always "fix" the same sample `src/retry.mjs`.
 - Fixed workflows live in `planner.ts` and `agent-loop.ts`, which conflicts with rule 4.1.
 

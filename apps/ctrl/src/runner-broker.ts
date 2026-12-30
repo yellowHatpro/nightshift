@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { PullRequest, PullRequestOrder, PullRequestResult, RunRequest, RunResult, RunnerOrders, RunnerPoll } from "@nightshift/core";
 import type { AgentLimits, AgentState } from "./agent-limits.js";
+import type { NightshiftDB } from "./db.js";
 
 export type Progress = RunnerPoll["runs"][number];
 
@@ -33,6 +34,7 @@ export class RunnerBroker {
   private readonly stopped = new Map<string, string>();
   private readonly orders = new Map<string, OpenOrder>();
   private readonly readyHandlers: Array<() => void> = [];
+  private recoveredHandler?: (jobId: string, result: RunResult) => void;
   private ready = "";
 
   /** A runner that is silent for `lostAfterMs` counts as stopped. */
@@ -40,11 +42,18 @@ export class RunnerBroker {
     private readonly limits: AgentLimits,
     private readonly lostAfterMs = 60_000,
     private readonly answerMs = 55_000,
+    private readonly db?: Pick<NightshiftDB, "saveActiveRun" | "takeActiveRun" | "deleteActiveRun" | "deleteActiveRunsForJob">,
+    private readonly idlePollMs = 3_000,
   ) {
     setInterval(() => {
       this.dropLostRunners();
       this.checkReady();
     }, Math.min(5_000, lostAfterMs / 2)).unref();
+  }
+
+  /** Called when a result arrives for a run persisted before a ctrl restart. */
+  onRecoveredResult(handler: (jobId: string, result: RunResult) => void): void {
+    this.recoveredHandler = handler;
   }
 
   /** Calls the handler when a repository can get work that could not get work before. */
@@ -115,6 +124,7 @@ export class RunnerBroker {
     for (const run of this.runs.values()) {
       if (run.runnerId || !repositories.includes(run.request.repository)) continue;
       run.runnerId = runnerId;
+      this.db?.saveActiveRun(run.request.id, run.request.jobId, runnerId);
       start.push(run.request);
     }
     const pullRequests: PullRequestOrder[] = [];
@@ -123,17 +133,25 @@ export class RunnerBroker {
       open.sent = true;
       pullRequests.push(open.order);
     }
-    return { start, stop, paused, pullRequests };
+    const busy = runs.length > 0 || start.length > 0 || pullRequests.length > 0;
+    const nextPollMs = busy ? Math.min(2_000, this.idlePollMs) : this.idlePollMs;
+    return { start, stop, paused, pullRequests, nextPollMs };
   }
 
   finish(id: string, result: RunResult): boolean {
     const run = this.runs.get(id);
-    const jobId = run?.request.jobId ?? this.stopped.get(id);
+    const persistedJobId = !run ? this.db?.takeActiveRun(id) : null;
+    if (run) this.db?.deleteActiveRun(id);
+    const jobId = run?.request.jobId ?? this.stopped.get(id) ?? persistedJobId;
     if (!jobId) return false;
     this.limits.record(id, jobId, result.usage);
     this.stopped.delete(id);
     this.runs.delete(id);
-    run?.resolve(result);
+    if (run) {
+      run.resolve(result);
+    } else if (persistedJobId && this.recoveredHandler) {
+      this.recoveredHandler(persistedJobId, result);
+    }
     return true;
   }
 

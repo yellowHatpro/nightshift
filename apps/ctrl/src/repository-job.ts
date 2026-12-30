@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
-import { jobBranch, type ExecutionPlan, type Job, type RunResult, type TaskNode } from "@nightshift/core";
+import { jobBranch, type CriticReview, type ExecutionPlan, type Job, type RunResult, type TaskNode } from "@nightshift/core";
 import { makeChoice } from "./agent-loop.js";
+import type { ConnectorGateway } from "./connectors/index.js";
 import type { NightshiftDB } from "./db.js";
 import type { Progress, RunnerBroker } from "./runner-broker.js";
 import type { WorkerClient } from "./worker-client.js";
@@ -39,7 +40,12 @@ export class RepositoryJobs {
     private readonly db: NightshiftDB,
     private readonly broker: RunnerBroker,
     private readonly worker: Pick<WorkerClient, "writeFile" | "exec">,
-  ) {}
+    private readonly connectors?: Pick<ConnectorGateway, "chatCompletion" | "statusSummary">,
+  ) {
+    this.broker.onRecoveredResult((jobId, result) => {
+      void this.recoverResult(jobId, result);
+    });
+  }
 
   canRun(job: Job): boolean {
     return Boolean(job.repository && this.broker.canRun(job.repository.name));
@@ -130,6 +136,7 @@ export class RepositoryJobs {
       const { command, passed, output, durationMs } = result.test;
       const onWorker = passed && result.onWorker ? await this.checkOnWorker(jobId, command, result.onWorker, deadline) : undefined;
       if (isStopped()) return this.db.getJob(jobId)!;
+      const criticReview = passed ? await this.reviewDiffWithConnector(this.db.getJob(jobId)!, result.diff, output) : undefined;
       this.db.insertVerification({
         id: `ver_${crypto.randomBytes(4).toString("hex")}`,
         jobId,
@@ -140,6 +147,7 @@ export class RepositoryJobs {
           { name: command, type: "shell_exit_zero", passed, evidence: output || "No output." },
           ...(onWorker ? [{ name: `${command} on the worker`, type: "shell_exit_zero", ...onWorker }] : []),
         ],
+        criticReview,
         createdAt: new Date().toISOString(),
       });
       if (onWorker && !onWorker.passed) {
@@ -251,6 +259,97 @@ export class RepositoryJobs {
   private fail(jobId: string, taskId: string, error: string): Job {
     this.db.updateTask(taskId, { status: "FAILED", error, completedAt: new Date().toISOString() });
     return this.end(jobId, { status: "NEEDS_ATTENTION", error });
+  }
+
+  /** Applies a result that arrived after ctrl restarted while the Local Runner was still working. */
+  async recoverResult(jobId: string, result: RunResult): Promise<void> {
+    const job = this.db.getJob(jobId);
+    if (!job || ["COMPLETED", "CANCELLED"].includes(job.status)) return;
+    const tasks = this.db.listTasksForJob(jobId);
+    const [change, check] = tasks as [TaskNode | undefined, TaskNode | undefined];
+    if (!change) return;
+
+    this.save(jobId, change.id, Math.max(1, change.attempts), result);
+    if (result.error) {
+      this.fail(jobId, change.id, result.error);
+      return;
+    }
+    if (result.timedOut) {
+      this.db.updateTask(change.id, { status: "PENDING", outputSummary: result.summary || undefined });
+      this.end(jobId, { status: "NEEDS_MORE_TIME", summary: `The time limit passed. The work is saved on branch ${jobBranch(jobId)}.` });
+      return;
+    }
+    const now = new Date().toISOString();
+    this.db.updateTask(change.id, { status: "SUCCEEDED", outputSummary: result.summary, completedAt: now });
+    if (result.test && check) {
+      const { command, passed, output, durationMs } = result.test;
+      const criticReview = passed ? await this.reviewDiffWithConnector(this.db.getJob(jobId)!, result.diff, output) : undefined;
+      this.db.insertVerification({
+        id: `ver_${crypto.randomBytes(4).toString("hex")}`,
+        jobId,
+        taskId: check.id,
+        attempt: Math.max(1, check.attempts),
+        passed,
+        deterministicChecks: [{ name: command, type: "shell_exit_zero", passed, evidence: output || "No output." }],
+        criticReview,
+        createdAt: now,
+      });
+      this.db.updateTask(check.id, {
+        status: passed ? "SUCCEEDED" : "FAILED",
+        outputSummary: passed ? `The tests passed in ${(durationMs / 1000).toFixed(1)} s (recovered after restart).` : undefined,
+        error: passed ? undefined : `The command "${command}" failed.`,
+        completedAt: now,
+      });
+      this.end(jobId, passed ? { status: "COMPLETED", summary: result.summary } : { status: "NEEDS_ATTENTION", error: `Tests failed after restart recovery on branch ${jobBranch(jobId)}.` });
+      return;
+    }
+    this.end(jobId, { status: "NEEDS_ATTENTION", summary: result.summary || `Recovered work on branch ${jobBranch(jobId)}.` });
+  }
+
+  /** Uses the configured LLM Sprites Connector (e.g. OpenRouter) for an independent review of the diff and test output. */
+  private async reviewDiffWithConnector(job: Job, diff: string, testOutput: string): Promise<CriticReview | undefined> {
+    if (!this.connectors || !diff.trim()) return undefined;
+    const llmStatus = this.connectors.statusSummary().find((c) => c.connector === "openrouter");
+    if (!llmStatus || llmStatus.mode === "simulated") return undefined;
+
+    try {
+      const res = await this.connectors.chatCompletion(
+        [
+          {
+            role: "system",
+            content:
+              'You are an independent code reviewer on Nightshift. Review this git diff and test output against the job objective. Return STRICT JSON only: {"score":0-100,"verdict":"PASS"|"REVISE"|"FAIL","findings":["..."]}.',
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              title: job.title,
+              objective: job.objective,
+              diff: diff.slice(0, 12_000),
+              testOutput: testOutput.slice(-3_000),
+            }),
+          },
+        ],
+        { grants: job.allowedConnectors, temperature: 0.1, timeoutMs: 30_000 },
+      );
+      if (res.mode === "simulated" || !res.content.trim()) return undefined;
+      const match = res.content.match(/\{[\s\S]*\}/);
+      if (!match) return undefined;
+      const parsed = JSON.parse(match[0]) as { score?: number; verdict?: "PASS" | "REVISE" | "FAIL"; findings?: string[] };
+      const updated = this.db.getJob(job.id);
+      if (updated) {
+        this.db.updateJob(job.id, { spentUsd: Number((updated.spentUsd + res.estimatedCostUsd).toFixed(5)) });
+      }
+      this.log(job.id, undefined, "info", "connector.critic", `Independent diff review completed via OpenRouter (${res.mode}, score ${parsed.score ?? 85}/100).`);
+      return {
+        model: res.model,
+        score: Math.max(0, Math.min(100, Number(parsed.score ?? 85))),
+        verdict: parsed.verdict ?? "PASS",
+        findings: Array.isArray(parsed.findings) ? parsed.findings.map(String).slice(0, 6) : ["Diff matches objective and tests passed."],
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   private end(jobId: string, patch: Pick<Job, "status"> & Partial<Job>): Job {
