@@ -29,8 +29,9 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
   // A narrow card cuts the end of this line, so the most important part comes first.
   const about = [
     card.priority !== "normal" && ["tonight", "working"].includes(card.column) && PRIORITY_LABEL[card.priority],
-    card.steps.total > 0 && `${card.steps.done}/${card.steps.total} steps`,
+    card.steps.total > 0 && card.status !== "COMPLETED" && `${card.steps.done}/${card.steps.total} steps`,
     card.sample && card.steps.done > 0 && "Sample result",
+    card.agent,
     card.repository ?? card.source,
   ].filter(Boolean);
   return (

@@ -7,6 +7,7 @@ interface Run {
   request: RunRequest;
   /** The runner that does the work. Not set until a runner takes the run. */
   runnerId?: string;
+  onStart: (agent: string) => void;
   onProgress: (progress: Progress) => void;
   resolve: (result: RunResult) => void;
   reject: (error: Error) => void;
@@ -34,10 +35,10 @@ export class RunnerBroker {
   }
 
   /** Waits for a runner to take the work and to finish it. */
-  run(request: Omit<RunRequest, "id">, onProgress: Run["onProgress"]): Promise<RunResult> {
+  run(request: Omit<RunRequest, "id">, onStart: Run["onStart"], onProgress: Run["onProgress"]): Promise<RunResult> {
     const id = `run_${crypto.randomBytes(8).toString("hex")}`;
     return new Promise((resolve, reject) => {
-      this.runs.set(id, { request: { ...request, id }, onProgress, resolve, reject });
+      this.runs.set(id, { request: { ...request, id }, onStart, onProgress, resolve, reject });
     });
   }
 
@@ -48,7 +49,7 @@ export class RunnerBroker {
     }
   }
 
-  poll({ runnerId, repositories, runs }: RunnerPoll): { start: RunRequest[]; stop: string[] } {
+  poll({ runnerId, agent, repositories, runs }: RunnerPoll): { start: RunRequest[]; stop: string[] } {
     const before = this.repositories();
     this.runners.set(runnerId, { repositories, seenAt: Date.now() });
     if (repositories.some((r) => !before.includes(r))) for (const handler of this.readyHandlers) handler();
@@ -63,6 +64,7 @@ export class RunnerBroker {
     for (const run of this.runs.values()) {
       if (run.runnerId || !repositories.includes(run.request.repository)) continue;
       run.runnerId = runnerId;
+      run.onStart(agent);
       start.push(run.request);
     }
     return { start, stop };

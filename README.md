@@ -52,22 +52,33 @@ Tasks run in parallel by priority. One place is kept for short tasks, and a task
 
 ### Real Work in Your Repositories
 
-The **runner** lets Nightshift change real code with the Claude Code on your computer:
+The **runner** lets Nightshift change real code with a coding agent on your computer:
 
 ```bash
 npm install -g ./apps/cli   # Once, after `npm run build`
 cd ~/code/my-app
-nightshift runner           # Leave this window open at night
+nightshift runner --agent opencode   # Leave this window open at night
 ```
 
+| `--agent` | Agent | Sandbox | Cost limit |
+| :--- | :--- | :--- | :--- |
+| `claude` | Claude Code | Its own | Yes |
+| `codex` | Codex | Its own | No. Codex does not report a price |
+| `opencode` | OpenCode | From Nightshift, macOS only | Yes |
+| `pi` | Pi | From Nightshift, macOS only | Yes |
+
+Use `--model` to select a model, for example `--agent pi --model openrouter/<model>`. The card shows which agent did the work.
+
 1. The runner makes a separate copy of the repository, on the branch `nightshift/<task>`. Your folder does not change, and nothing is pushed.
-2. Claude Code works in its sandbox, with your own login. The login stays on your computer.
+2. The agent works in a sandbox, with your own login. The login stays on your computer.
 3. The runner runs your tests. If they fail, the agent gets one more attempt with the test output.
 4. The card shows the changed lines and the test result. A task without a change or without a passed test never goes to **Done** by itself.
 
 In the morning, look at the branch with `git switch nightshift/<task>`, then merge it or delete it.
 
 By default, the runner uses `npm ci` and `npm test`. Set other commands with `--setup` and `--test`. See `nightshift runner --help` for all options. The tests run on your computer with your permissions, so offer only repositories that you trust.
+
+**OpenCode and Pi:** These agents have no sandbox, so Nightshift starts them in the macOS sandbox. They can write only in the copy, in a temporary folder, and in their own login files. They cannot read common key folders, such as `~/.ssh`. They can read your other files, and they have network access, because they must reach their model. Nightshift does not load your personal skills, instructions, extensions, or MCP servers for them, so these do not go to the model. On other systems, the runner stops, unless you accept the risk with `--no-sandbox`.
 
 If Nightshift runs on a Sprite, set `NIGHTSHIFT_URL` and `NIGHTSHIFT_PASSWORD` before you start the runner. Changed lines and test output go to that Sprite.
 

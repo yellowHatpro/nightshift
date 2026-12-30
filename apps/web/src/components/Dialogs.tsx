@@ -53,7 +53,7 @@ export function AddTask(props: { github: boolean; repositories: string[]; onClos
                 <option key={name}>{name}</option>
               ))}
             </select>
-            <small>Claude Code on your computer changes a copy of it. The result is a tested branch.</small>
+            <small>The agent on your computer changes a copy of it. The result is a tested branch.</small>
           </label>
         )}
         <div className="row">

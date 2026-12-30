@@ -174,6 +174,7 @@ export class NightshiftDB {
       place_json: "TEXT",
       repository_json: "TEXT",
       changes_json: "TEXT",
+      agent: "TEXT",
     };
     for (const [name, type] of Object.entries(columns)) {
       if (!existing.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
@@ -233,7 +234,8 @@ export class NightshiftDB {
         `UPDATE jobs SET
           status = ?, spent_usd = ?, summary = ?, error = ?,
           started_at = ?, completed_at = ?, priority = ?, choices_json = ?, queued_at = ?, place_json = ?,
-          changes_json = ?
+          changes_json = ?,
+          agent = ?
         WHERE id = ?`,
       )
       .run(
@@ -248,6 +250,7 @@ export class NightshiftDB {
         merged.queuedAt ?? null,
         merged.place ? JSON.stringify(merged.place) : null,
         merged.changes ? JSON.stringify(merged.changes) : null,
+        merged.agent ?? null,
         id,
       );
   }
@@ -295,6 +298,7 @@ export class NightshiftDB {
       queuedAt: row.queued_at ? String(row.queued_at) : undefined,
       place: row.place_json ? JSON.parse(String(row.place_json)) : undefined,
       repository: row.repository_json ? JSON.parse(String(row.repository_json)) : undefined,
+      agent: row.agent ? String(row.agent) : undefined,
       changes: row.changes_json ? JSON.parse(String(row.changes_json)) : undefined,
       createdAt: String(row.created_at),
       startedAt: row.started_at ? String(row.started_at) : undefined,

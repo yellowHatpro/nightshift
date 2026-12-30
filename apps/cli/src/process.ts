@@ -1,12 +1,11 @@
 import { spawn } from "node:child_process";
 import process from "node:process";
-import readline from "node:readline";
 
 const MAX_OUTPUT = 400_000;
 const MAX_STDOUT = 8_000_000;
 const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_KEY|ACCESS_KEY/i;
 /** The agent needs these to use its own login. The tests do not get them. */
-const AGENT_NAME = /^(ANTHROPIC|CLAUDE|AWS|GOOGLE|CLOUD_ML|VERTEX)_/;
+const AGENT_NAME = /^(ANTHROPIC|CLAUDE|OPENAI|CODEX|OPENROUTER|OPENCODE|PI|AWS|GOOGLE|GEMINI|CLOUD_ML|VERTEX)_/;
 
 /** A copy of the environment without secrets, and without variables that change how Git or an agent works. */
 export function cleanEnv({ forAgent = false } = {}): NodeJS.ProcessEnv {
@@ -34,7 +33,8 @@ interface CommandOptions {
   input?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  onLine?: (line: string) => void;
+  /** Reads each JSON line of stdout. Return "stop" to end the command. Other lines are ignored. */
+  onLine?: (line: string) => "stop" | void;
 }
 
 /** Runs a command and waits for it. At the time limit or on abort, stops the command and all its child processes. */
@@ -76,7 +76,23 @@ export function runCommand(command: string, args: string[], options: CommandOpti
         if (stream === child.stdout && !onLine && stdout.length < MAX_STDOUT) stdout += text;
       });
     }
-    if (onLine) readline.createInterface({ input: child.stdout }).on("line", onLine);
+    const readLine = (line: string) => {
+      if (!line.startsWith("{")) return;
+      try {
+        if (onLine?.(line) === "stop") stop();
+      } catch (err) {
+        if (!(err instanceof SyntaxError)) throw err;
+      }
+    };
+    let rest = "";
+    if (onLine) {
+      // Do not use readline here. It also splits at Unicode separators, which are valid inside JSON text.
+      child.stdout.on("data", (text: string) => {
+        const lines = (rest + text).split("\n");
+        rest = lines.pop() ?? "";
+        lines.forEach(readLine);
+      });
+    }
     child.stdin.on("error", () => undefined);
     child.stdin.end(input);
     child.on("error", (err) => {
@@ -86,6 +102,8 @@ export function runCommand(command: string, args: string[], options: CommandOpti
     // "exit" comes first. A child process can hold the output open, so stop the group before "close".
     child.on("exit", () => setTimeout(() => kill("SIGKILL"), 200));
     child.on("close", (code) => {
+      // The last line can have no line end.
+      readLine(rest);
       cleanUp();
       if (signal?.aborted) reject(new Error("Stopped"));
       else resolve({ code, output, stdout, timedOut });

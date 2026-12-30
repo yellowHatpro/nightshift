@@ -70,7 +70,7 @@ export class TaskExecutor {
     const cliRuntimesEnabled =
       isRunningOnSprite() || (process.env.NIGHTSHIFT_ENABLE_CLI_RUNTIMES ?? "false").toLowerCase() === "true";
 
-    if (task.runtime !== "openrouter_loop" && cliRuntimesEnabled && !(job.simulateFailureOnce && attempt === 1)) {
+    if (task.runtime !== "openrouter_loop" && task.runtime !== "local_runner" && cliRuntimesEnabled && !(job.simulateFailureOnce && attempt === 1)) {
       const cliPrompt = [
         `Objective: ${job.objective}`,
         `Task: ${task.title}`,

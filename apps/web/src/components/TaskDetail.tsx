@@ -39,7 +39,7 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
       <header className="pane-head">
         <SourceMark name={card.source} />
         <h1>{card.title}</h1>
-        <span className="pane-about">{card.source}</span>
+        <span className="pane-about">{card.agent ? `${card.source} · Agent: ${card.agent}` : card.source}</span>
         {card.column === "working" && (
           <button type="button" className="button push" disabled={stop.busy} onClick={() => stop.run(() => api.cancelJob(card.id))}>
             Stop

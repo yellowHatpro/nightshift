@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
-import { claudeCode, type AgentResult } from "./claude.js";
+import type { Agent, AgentResult } from "./agents/agent.js";
+import { AGENTS } from "./agents/index.js";
+import { sandboxWorks } from "./agents/sandbox.js";
 import { runCommand } from "./process.js";
 import { openRepository, Workspace, type Changes, type Repository } from "./workspace.js";
 
@@ -42,18 +44,26 @@ type Send = <T>(method: string, path: string, body?: unknown) => Promise<T>;
 interface OfferedRepository extends Repository {
   test?: string;
   setup?: string;
-  model?: string;
 }
 
-const HELP = `Usage: nightshift runner [--repo <folder>]... [--test "<command>"] [--setup "<command>"] [--model <name>]
+interface AgentChoice {
+  agent: Agent;
+  model?: string;
+  sandbox: boolean;
+}
 
-Lets Nightshift change code in your repositories with the Claude Code on this computer.
+const HELP = `Usage: nightshift runner [--agent <name>] [--model <name>] [--repo <folder>]... [--test "<command>"] [--setup "<command>"]
+
+Lets Nightshift change code in your repositories with an agent on this computer.
 Each task works in a separate copy, on its own branch. Your folder does not change, and nothing is pushed.
 
+  --agent  The agent that does the work: ${Object.keys(AGENTS).join(", ")}. You can omit this if only one is installed.
+  --model  The model of the agent, for example openrouter/<model> for pi. The default is the model of the agent.
   --repo   A Git repository to offer. Use it again for more repositories. The default is the current folder.
   --test   The command that checks a change. The default is "npm test", if package.json has a test script.
   --setup  The command that prepares a new copy. The default is "npm ci", if the repository has a package-lock.json.
-  --model  The Claude model to use. The default is the model from your Claude Code settings.`;
+
+  --no-sandbox  Run pi or opencode without the sandbox of Nightshift. The agent can then change every file of your user.`;
 
 const wait = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -98,7 +108,7 @@ async function shell(command: string, cwd: string, timeoutMs: number, signal: Ab
 }
 
 /** Does one attempt: prepares the copy, starts the agent, saves its changes, and runs the tests. */
-async function doRun(repo: OfferedRepository, request: RunRequest, run: ActiveRun): Promise<RunResult> {
+async function doRun({ agent, model, sandbox }: AgentChoice, repo: OfferedRepository, request: RunRequest, run: ActiveRun): Promise<RunResult> {
   const deadline = Date.now() + request.timeLimitSec * 1000;
   const timeLeft = () => Math.max(1000, deadline - Date.now());
   const { signal } = run.stop;
@@ -116,19 +126,21 @@ async function doRun(repo: OfferedRepository, request: RunRequest, run: ActiveRu
     }
 
     run.activity = "Reads the task";
-    const agent = await claudeCode.run({
+    const done = await agent.run({
       folder: workspace.folder,
+      scratch: workspace.newScratch(),
       prompt: promptFor(request),
       timeoutMs: timeLeft(),
       budgetUsd: request.budgetUsd,
-      model: repo.model,
+      model,
+      sandbox,
       signal,
       onActivity: (text) => (run.activity = text),
     });
     // Save before the tests, so that files from the tests do not go into the commit.
     await workspace.save(request.title);
-    const result: RunResult = { ...agent, ...(await workspace.changes()) };
-    if (agent.error || agent.timedOut || !repo.test || !result.changes?.files.length) return result;
+    const result: RunResult = { ...done, ...(await workspace.changes()) };
+    if (done.error || done.timedOut || !repo.test || !result.changes?.files.length) return result;
 
     run.step = "check";
     run.activity = `Runs ${repo.test}`;
@@ -145,6 +157,19 @@ async function doRun(repo: OfferedRepository, request: RunRequest, run: ActiveRu
   }
 }
 
+async function selectAgent(name?: string): Promise<Agent> {
+  if (name !== undefined) {
+    if (Object.hasOwn(AGENTS, name)) return AGENTS[name]!;
+    throw new Error(`Unknown agent "${name}". Use one of these: ${Object.keys(AGENTS).join(", ")}`);
+  }
+  const found = await Promise.all(Object.entries(AGENTS).map(([key, a]) => a.detect().then(() => [key], () => [])));
+  const names = found.flat();
+  if (names.length === 1) return AGENTS[names[0]!]!;
+  // Do not guess. Each agent has its own login and its own cost.
+  if (names.length > 1) throw new Error(`Select the agent that does the work: --agent ${names.join(" | ")}`);
+  throw new Error(`No agent is installed on this computer. Install one of these: ${Object.keys(AGENTS).join(", ")}`);
+}
+
 export async function startRunner(args: string[], send: Send): Promise<void> {
   const { values } = parseArgs({
     args,
@@ -153,6 +178,8 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
       test: { type: "string" },
       setup: { type: "string" },
       model: { type: "string" },
+      agent: { type: "string" },
+      "no-sandbox": { type: "boolean", default: false },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -164,13 +191,22 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     if (!/^[\w-][\w.-]{0,99}$/.test(repo.name)) throw new Error(`Rename the folder "${repo.name}". Use letters, numbers, "-", "_", and "."`);
     if (repositories.has(repo.name)) throw new Error(`Two repositories have the name ${repo.name}`);
     const defaults = defaultCommands(repo.root);
-    repositories.set(repo.name, { ...repo, test: values.test ?? defaults.test, setup: values.setup ?? defaults.setup, model: values.model });
+    repositories.set(repo.name, { ...repo, test: values.test ?? defaults.test, setup: values.setup ?? defaults.setup });
   }
-  const version = await claudeCode.detect().catch(() => {
-    throw new Error("Claude Code is not installed on this computer. Install it, log in, then start the runner again.");
+  const agent = await selectAgent(values.agent);
+  const version = await agent.detect().catch(() => {
+    throw new Error(`${agent.name} is not installed on this computer. Install it, log in, then start the runner again.`);
   });
+  const sandbox = agent.needsSandbox && !values["no-sandbox"];
+  if (sandbox && !(await sandboxWorks())) {
+    throw new Error(
+      `${agent.name} has no sandbox, and Nightshift cannot start its own here. It works on macOS, in a normal terminal. To run without a sandbox, add --no-sandbox.`,
+    );
+  }
+  const choice: AgentChoice = { agent, model: values.model, sandbox };
 
-  console.log(`Nightshift runner, with ${claudeCode.name} ${version}\n`);
+  console.log(`Nightshift runner, with ${agent.name} ${version}${values.model ? `, model ${values.model}` : ""}\n`);
+  if (agent.needsSandbox && !sandbox) console.log("  WARNING: The agent has no sandbox. It can change every file of your user.\n");
   for (const r of repositories.values()) {
     console.log(`  ${r.name}\n    Folder  ${r.root}\n    Setup   ${r.setup || "none"}\n    Tests   ${r.test || "none. Nightshift cannot check changes here."}`);
   }
@@ -191,7 +227,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     run.done = (async () => {
       await Promise.all(earlier);
       say(`Starts  ${request.title}`);
-      const result = await doRun(repo, request, run).catch((err: Error): RunResult => ({ error: err.message }));
+      const result = await doRun(choice, repo, request, run).catch((err: Error): RunResult => ({ error: err.message }));
       if (result.error) result.error = hideHome(result.error);
       if (run.stop.signal.aborted) return say(`Stopped ${request.title}`);
       const state = result.error ? "Failed " : result.timedOut ? "No time" : result.test?.passed ? "Passed " : "Ended  ";
@@ -213,6 +249,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     try {
       const { start: requests, stop } = await send<{ start: RunRequest[]; stop: string[] }>("POST", "/api/runner/poll", {
         runnerId,
+        agent: agent.name,
         repositories: [...repositories.keys()],
         runs: [...active].map(([id, { step, activity }]) => ({ id, step, activity: hideHome(activity).slice(0, 300) })),
       });

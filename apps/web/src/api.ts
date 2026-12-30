@@ -23,6 +23,8 @@ export interface BoardCard {
   source: string;
   domain?: string;
   repository?: string;
+  /** The agent that works in the repository. */
+  agent?: string;
   changes?: ChangeSet;
   /** The task writes prepared content, because no model is connected. */
   sample: boolean;

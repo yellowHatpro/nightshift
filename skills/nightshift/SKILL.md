@@ -13,7 +13,7 @@ Use this skill whenever the user wants to hand off work asynchronously instead o
    - If the user asks for multiple unrelated things (e.g., *"fix the retry bug, research sandbox competitors, and draft a launch thread"*), split them into separate Jobs so each gets its own bounded DAG, budget, and verification receipts.
    - Include relevant local context (current repo, branch, notes, or constraints) in each Job's `context`.
 2. **Prepare before the user sleeps.** Ask all questions together: missing details, permissions, and actions that are not easy to undo. No one can answer at night.
-3. **For a code change, use the repository.** Set `repository` to the folder name of the Git repository (not the path). The user must run `nightshift runner` in that folder. If the reply says that no runner offers it, tell the user before they sleep. Uncommitted work is not in the copy, so ask the user to commit first.
+3. **For a code change, use the repository.** Set `repository` to the folder name of the Git repository (not the path). The user must run `nightshift runner --agent <claude|codex|opencode|pi>` in that folder. If the reply says that no runner offers it, tell the user before they sleep. Uncommitted work is not in the copy, so ask the user to commit first.
 4. **Add the tasks to the board.** Call `nightshift_delegate_jobs` with `{ jobs: [...] }`. Set a `priority` and a `timeLimitMinutes` for each task.
    - **CLI fallback:** `node apps/cli/dist/index.js run "<objective>" --title "<title>" --repo <folder-name> --hold`
 5. **Show the list and the board URL** (`$NIGHTSHIFT_URL`, default `http://127.0.0.1:8080`). Ask the user to agree.

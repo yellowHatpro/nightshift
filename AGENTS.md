@@ -64,7 +64,7 @@ The diagram shows the two Sprites. A third zone, the **Local Runner** on the use
 | `apps/worker/` | `@nightshift/worker` — Untrusted execution & checkpoint HTTP daemon | **Zero external npm dependencies** (Node 22+ stdlib only) |
 | `apps/ctrl/` | `@nightshift/ctrl` — Control plane API, SQLite WAL+FTS5 DB, Planner, Scheduler, Multi-Runtime Executor, Verifier, Policy/Briefing, Connectors | Uses built-in `node:sqlite` (zero native C++ addons) |
 | `apps/mcp/` | `@nightshift/mcp` — Stdio JSON-RPC 2.0 MCP server for Claude Code, Codex, and Antigravity | **Zero external npm dependencies** |
-| `apps/cli/` | `@nightshift/cli` — `nightshift` terminal CLI (`runner`, `run`, `start`, `board`, `briefing`, `status`, `approve`, `reject`, `drill`, `setup-mcp`) | **Zero external npm dependencies**. `runner.ts` is the Local Runner, `workspace.ts` makes the copy, and `claude.ts` is the first agent adapter |
+| `apps/cli/` | `@nightshift/cli` — `nightshift` terminal CLI (`runner`, `run`, `start`, `board`, `briefing`, `status`, `approve`, `reject`, `drill`, `setup-mcp`) | **Zero external npm dependencies**. `runner.ts` is the Local Runner, `workspace.ts` makes the copy, and `agents/` has one adapter for each agent |
 | `apps/web/` | `@nightshift/web` — React + Vite board: sidebar, six-column board with drag and drop (every card can go to every column, see `moveJob` in `apps/ctrl/src/scheduler.ts`), list and timeline views, files, memory, a task detail view, and an add-task dialog | Built to `apps/web/dist` and served by `apps/ctrl` |
 | `capabilities/` | Declarative JSON Capability Packs (`software-engineer`, `web-researcher`, `technical-analyst`, `content-writer`) | New domains live here, not in hardcoded orchestrator branches |
 | `skills/nightshift/` | Portable `SKILL.md` for natural-language delegation from Claude Code / Codex / AGY | Mirrors MCP tool semantics |
@@ -127,7 +127,7 @@ bash scripts/dev-local.sh   # Run Worker (:8081) + Control Plane & Web UI (:8080
 
 ## 6. Target Architecture
 
-> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, and the Claude Code adapter. Not built: other adapters, verification of repository tasks on the worker Sprite, draft PRs from a tested branch, quota, handoff, and time extensions. The code tracks dollars instead of quota.
+> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, and the adapters for Claude Code, Codex, OpenCode, and Pi. Not built: the Antigravity adapter, verification of repository tasks on the worker Sprite, draft PRs from a tested branch, quota, handoff, and time extensions. The code tracks dollars instead of quota.
 
 ### 6.1 Three zones
 
@@ -163,7 +163,14 @@ Each adapter answers five questions:
 4. **Limit:** How is a limit recognized, and when does it reset?
 5. **Skills:** What work is the agent good at?
 
-First adapters: **Claude Code, Codex, Antigravity (AGY)**. A new agent must need only a new adapter.
+Built adapters: **Claude Code, Codex, OpenCode, Pi** (`apps/cli/src/agents/`). A new agent must need only a new adapter and one line in `agents/index.ts`. The adapters answer questions 1 and 2, and they report cost if the agent does.
+
+Rules for an adapter:
+- An agent without its own sandbox sets `needsSandbox`. Nightshift then starts it through `agents/sandbox.ts`.
+- Do not load the personal skills, instructions, extensions, or MCP servers of the user, if the agent permits this. They can be private, and they fill the context of the model.
+- Keep login and payment errors on the computer (`publicError`). They can contain account names.
+- If the agent gives no report in the agreed form, the task goes to **Needs attention**.
+- Check the flags against the real program with a local stand-in model. The stand-in agents in the tests cannot find a wrong flag.
 
 ### 6.3 Quota and allowance
 
@@ -230,7 +237,7 @@ No task may block the others (no starvation):
 | D2 | Support any mix of agents; do not assume a fixed set | Decided |
 | D3 | Keeping the computer awake is the user's responsibility and out of scope for the hackathon | Decided |
 | D4 | Agents run on the user's computer; Sprites do control and verification | Built (agents and control); Proposed (verification on the worker) |
-| D5 | One adapter for each agent, starting with Claude Code, Codex, and Antigravity | Built (Claude Code); Proposed (others) |
+| D5 | One adapter for each agent | Built (Claude Code, Codex, OpenCode, Pi); Proposed (Antigravity) |
 | D6 | Focus the first version on one job: fix a repository issue and stage a tested draft PR | Proposed |
 | D7 | Remove the Slack connector; the UI shows only connections that work | Done |
 | D8 | Public view is read-only; every write needs the password | Proposed |
@@ -265,7 +272,9 @@ Remove an item when its fix and regression test land.
 
 **Function**
 - The tests of a repository task run on the user's computer, outside the sandbox of the agent. They must also run on the worker Sprite.
-- The runner is tested with a stand-in for Claude Code. A full run with the real agent is not confirmed yet.
+- A full run with a real model is confirmed for OpenCode only, without the sandbox. Claude Code, Codex, and Pi are not confirmed yet.
+- The macOS sandbox for OpenCode and Pi has a test, but the test skips where a sandbox cannot start. Linux has no sandbox for them.
+- In that sandbox, an agent can read most files of the user and has network access. Codex reports no price, so its cost limit has no effect.
 - A repository task ends with a tested branch. It does not prepare a draft PR yet.
 - A connected runner polls every few seconds, so it keeps the control Sprite awake.
 - Without an LLM key, jobs without a repository write prepared sample content. Those engineering jobs always "fix" the same sample `src/retry.mjs`.

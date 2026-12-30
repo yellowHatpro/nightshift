@@ -46,7 +46,7 @@ const TOOLS = [
               repository: {
                 type: "string",
                 description:
-                  "Set this when the task changes code in a Git repository on the user's computer. Use the folder name only, for example my-app. The user must run `nightshift runner` in that folder. The result is a tested branch, and nothing is pushed.",
+                  "Set this when the task changes code in a Git repository on the user's computer. Use the folder name only, for example my-app. The user must run `nightshift runner --agent <claude|codex|opencode|pi>` in that folder. The result is a tested branch, and nothing is pushed.",
               },
               domainHint: {
                 type: "string",

@@ -17,7 +17,7 @@ export const REPOSITORY_PLAN: ExecutionPlan = {
     ...step,
     instructions: step.title,
     capabilityId: "software-engineer",
-    runtime: "claude_code",
+    runtime: "local_runner",
     connectorScopes: [],
     riskLevel: "WORKSPACE_WRITE",
     verifiers: [],
@@ -72,6 +72,7 @@ export class RepositoryJobs {
             timeLimitSec: Math.max(1, (deadline - Date.now()) / 1000),
             budgetUsd: Math.max(0.01, job.constraints.maxBudgetUsd - spent),
           },
+          (agent) => this.db.updateJob(jobId, { agent }),
           ({ step, activity }) => this.showProgress(jobId, step === "change" ? change : check, change.id, activity),
         );
       } catch (err) {

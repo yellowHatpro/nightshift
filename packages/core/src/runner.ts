@@ -29,6 +29,8 @@ export type RunRequest = z.infer<typeof RunRequestSchema>;
 
 export const RunnerPollSchema = z.object({
   runnerId: z.string().min(8).max(80),
+  /** The agent that does the work of this runner. */
+  agent: z.string().min(1).max(40),
   repositories: z.array(z.string().regex(REPOSITORY_NAME)).min(1).max(50),
   runs: z
     .array(z.object({ id: z.string().max(80), step: z.enum(["change", "check"]), activity: z.string().max(300) }))

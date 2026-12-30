@@ -12,6 +12,8 @@ export type RiskLevel = z.infer<typeof RiskLevelSchema>;
 export const RuntimeKindSchema = z.enum([
   "openrouter_loop",
   "claude_code",
+  /** The agent of a Local Runner, on the computer of the user. */
+  "local_runner",
   "codex",
   "gemini_cli",
 ]);
@@ -186,6 +188,8 @@ export const JobSchema = z.object({
   choices: z.array(ChoiceSchema).default([]),
   queuedAt: z.string().optional(),
   repository: JobRepositorySchema.optional(),
+  /** The agent that did the last run in the repository. */
+  agent: z.string().optional(),
   /** What the last run changed in the repository. */
   changes: ChangeSetSchema.optional(),
   /**

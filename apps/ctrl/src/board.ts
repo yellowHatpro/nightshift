@@ -21,6 +21,7 @@ export interface BoardCard {
   source: string;
   domain?: string;
   repository?: string;
+  agent?: string;
   changes?: ChangeSet;
   steps: {
     done: number;
@@ -119,6 +120,7 @@ export function buildBoard(
       source: job.source ?? job.trigger.webhookSource ?? (job.trigger.type === "cron" ? "Schedule" : "Nightshift"),
       domain: job.domainHint,
       repository: job.repository?.name,
+      agent: job.agent,
       changes: job.changes,
       steps: {
         done: tasks.filter((t) => t.status === "SUCCEEDED").length,

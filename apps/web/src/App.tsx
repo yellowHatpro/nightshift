@@ -369,7 +369,7 @@ function FirstTask({ onAdd }: { onAdd: () => void }) {
     <div className="first">
       <h1>What must be done tonight?</h1>
       <p>
-        Tell Claude Code or Codex: <b>Use Nightshift to do these tasks tonight.</b>
+        Tell your coding agent: <b>Use Nightshift to do these tasks tonight.</b>
       </p>
       <p>Your agent asks its questions now, then puts the tasks here.</p>
       <div className="buttons">

@@ -35,11 +35,26 @@ export async function openRepository(folder: string): Promise<Repository> {
 }
 
 /**
+ * The folder for the copies. It is not in the home folder, because agents also read instructions and skills
+ * from all the folders above the one that they work in.
+ */
+function privateFolder(): string {
+  const folder = process.env.NIGHTSHIFT_HOME ?? `/var/tmp/nightshift-${os.userInfo().uid}`;
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const info = fs.lstatSync(folder);
+  if (!info.isDirectory() || info.uid !== os.userInfo().uid) throw new Error(`Another user owns ${folder}. Set NIGHTSHIFT_HOME to a different folder.`);
+  fs.chmodSync(folder, 0o700);
+  return folder;
+}
+
+/**
  * A separate copy of a repository for one job, on its own branch.
  * The folder and the branch that the user works in do not change, and nothing is pushed.
  */
 export class Workspace {
   readonly folder: string;
+  /** Temporary files of the agent. */
+  readonly scratch: string;
   readonly branch: string;
   private readonly base: string;
   private readonly inCopy: string[];
@@ -48,8 +63,9 @@ export class Workspace {
     private readonly repo: Repository,
     private readonly jobId: string,
   ) {
-    const home = process.env.NIGHTSHIFT_HOME ?? path.join(os.homedir(), ".nightshift");
+    const home = privateFolder();
     this.folder = path.join(home, "copies", repo.name, jobId);
+    this.scratch = path.join(home, "scratch", jobId);
     this.branch = `nightshift/${jobId}`;
     // Marks the start commit. The name must not end with the branch name, or Git cannot tell them apart.
     this.base = `refs/nightshift-start/${jobId}`;
@@ -72,6 +88,13 @@ export class Workspace {
 
   private inRepo(...args: string[]): Promise<string> {
     return git(["-c", "core.hooksPath=/dev/null", ...args], this.repo.root);
+  }
+
+  /** Makes a new, empty scratch folder. */
+  newScratch(): string {
+    fs.rmSync(this.scratch, { recursive: true, force: true });
+    fs.mkdirSync(this.scratch, { recursive: true });
+    return this.scratch;
   }
 
   /** Makes the copy, or opens the one from the attempt before. Returns true when the copy is new. */
@@ -120,6 +143,7 @@ export class Workspace {
 
   /** Removes the copy, so the user can open the branch in the normal folder. The branch keeps the work. */
   async close(): Promise<void> {
+    fs.rmSync(this.scratch, { recursive: true, force: true });
     await this.inRepo("worktree", "remove", "--force", this.folder);
   }
 }
