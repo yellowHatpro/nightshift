@@ -289,7 +289,7 @@ export const StagedActionSchema = z.object({
   connector: z.string(),
   method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
   endpoint: z.string(),
-  payloadPreview: z.record(z.unknown()),
+  payloadPreview: z.record(z.string(), z.unknown()),
   status: z.enum(["PENDING_APPROVAL", "EXECUTING", "APPROVED_EXECUTED", "SIMULATED", "REJECTED", "FAILED"]),
   executionResult: z.string().optional(),
   createdAt: z.string(),
@@ -343,7 +343,7 @@ export const JobEventSchema = z.object({
   level: z.enum(["info", "warn", "error", "success"]).default("info"),
   type: z.string(),
   message: z.string(),
-  meta: z.record(z.unknown()).optional(),
+  meta: z.record(z.string(), z.unknown()).optional(),
   createdAt: z.string(),
 });
 export type JobEvent = z.infer<typeof JobEventSchema>;
