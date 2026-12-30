@@ -23,13 +23,29 @@ export const ApprovalModeSchema = z.enum([
 ]);
 export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
 
+export const PrioritySchema = z.enum(["high", "normal", "low"]);
+export type Priority = z.infer<typeof PrioritySchema>;
+
+/** A choice that an agent made without the user, because it is easy to undo. */
+export const ChoiceSchema = z.object({
+  id: z.string(),
+  question: z.string(),
+  chosen: z.string(),
+  alternatives: z.array(z.string()).default([]),
+  review: z.enum(["open", "kept", "changed"]).default("open"),
+  createdAt: z.string(),
+});
+export type Choice = z.infer<typeof ChoiceSchema>;
+
 export const JobStatusSchema = z.enum([
+  "READY",
   "QUEUED",
   "PLANNING",
   "AWAITING_PLAN_APPROVAL",
   "RUNNING",
   "VERIFYING",
   "NEEDS_ATTENTION",
+  "NEEDS_MORE_TIME",
   "COMPLETED",
   "FAILED",
   "CANCELLED",
@@ -48,7 +64,7 @@ export const TaskStatusSchema = z.enum([
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
 export const ConnectorGrantSchema = z.object({
-  connector: z.enum(["openrouter", "github", "slack", "search", "box", "pinecone", "deepgram"]),
+  connector: z.enum(["openrouter", "github", "search", "box", "pinecone", "deepgram"]),
   allowedEndpoints: z.array(z.string()).default(["/*"]),
   blockedEndpoints: z.array(z.string()).default([]),
 });
@@ -128,8 +144,17 @@ export const CreateJobInputSchema = z.object({
   acceptanceCriteria: z.array(z.string()).optional(),
   trigger: TriggerSpecSchema.optional(),
   simulateFailureOnce: z.boolean().optional(),
+  priority: PrioritySchema.optional(),
+  /** Name of the client that handed over the job, for example an agent. */
+  source: z.string().max(40).optional(),
+  /** When true, the job waits on the board until the user starts the night. */
+  hold: z.boolean().optional(),
 });
 export type CreateJobInput = z.infer<typeof CreateJobInputSchema>;
+
+export const BOARD_COLUMNS = ["tonight", "working", "more_time", "attention", "needs_you", "done"] as const;
+export const BoardColumnSchema = z.enum(BOARD_COLUMNS);
+export type BoardColumn = z.infer<typeof BoardColumnSchema>;
 
 export const JobSchema = z.object({
   id: z.string(),
@@ -147,6 +172,15 @@ export const JobSchema = z.object({
   summary: z.string().optional(),
   error: z.string().optional(),
   simulateFailureOnce: z.boolean().default(false),
+  priority: PrioritySchema.default("normal"),
+  source: z.string().optional(),
+  choices: z.array(ChoiceSchema).default([]),
+  queuedAt: z.string().optional(),
+  /**
+   * The place that the user gave the job on the board. The order counts only in this column.
+   * When `held` is true, the job stays in this column until the user moves it or continues it.
+   */
+  place: z.object({ column: BoardColumnSchema, order: z.number().int(), held: z.boolean() }).optional(),
   createdAt: z.string(),
   startedAt: z.string().optional(),
   completedAt: z.string().optional(),

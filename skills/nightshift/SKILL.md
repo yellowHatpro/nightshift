@@ -12,13 +12,16 @@ Use this skill whenever the user wants to hand off work asynchronously instead o
 1. **Extract discrete Jobs** from the user's plain-English request.
    - If the user asks for multiple unrelated things (e.g., *"fix the retry bug, research sandbox competitors, and draft a launch thread"*), split them into separate Jobs so each gets its own bounded DAG, budget, and verification receipts.
    - Include relevant local context (current repo, branch, notes, or constraints) in each Job's `context`.
-2. **Dispatch via MCP (preferred) or CLI:**
-   - **MCP:** Call `nightshift_delegate_jobs` with `{ jobs: [...] }`.
-   - **CLI fallback:** Run `node apps/cli/dist/index.js run "<objective>" --title "<title>" --domain <engineering|research|content>`.
-3. **Confirm concisely** to the user:
-   - List each dispatched Job ID and title.
-   - Remind them that irreversible external actions (merging PRs, posting to Slack) are staged for their Morning Briefing.
-   - Share the Kanban / Morning Briefing dashboard URL (`$NIGHTSHIFT_URL`, default `http://127.0.0.1:8080`).
+2. **Prepare before the user sleeps.** Ask all questions together: missing details, permissions, and actions that are not easy to undo. No one can answer at night.
+3. **Add the tasks to the board.** Call `nightshift_delegate_jobs` with `{ jobs: [...] }`. Set a `priority` and a `timeLimitMinutes` for each task.
+   - **CLI fallback:** `node apps/cli/dist/index.js run "<objective>" --title "<title>" --hold`
+4. **Show the list and the board URL** (`$NIGHTSHIFT_URL`, default `http://127.0.0.1:8080`). Ask the user to agree.
+5. **Start the night.** After the user agrees, call `nightshift_start_night`. Then tell the user that they can go to sleep.
+
+Tell the user what to expect. Do not promise that every task will be completed:
+- If a choice is easy to undo, Nightshift takes the safest option and puts the task in **Needs attention**.
+- If an action is not easy to undo, Nightshift stops before it and puts the task in **Needs you**.
+- A task at its time limit moves to **Needs more time**, so it does not block the others.
 
 ## How to Deliver the Morning Briefing
 
@@ -28,4 +31,4 @@ When the user returns and asks *"What did Nightshift finish?"*, *"Show my mornin
    - **Waiting for your decision** (exact `actionId`, connector, endpoint, and preview — offer to approve/reject immediately on their reply)
    - **Completed with receipts** (deterministic checks passed, critic score, artifacts)
    - **Needs attention / failures** (exact failure & checkpoint rollback status)
-3. When the user replies *"Approve the Draft PR"* or *"Reject the Slack post"*, call `nightshift_decide_action` (`approve` or `reject`) and report the execution result.
+3. When the user replies *"Approve the Draft PR"* or *"Reject the Draft PR"*, call `nightshift_decide_action` (`approve` or `reject`) and report the execution result.

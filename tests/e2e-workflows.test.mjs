@@ -58,8 +58,6 @@ test("End-to-end Nightshift engine executes 3 distinct workflows, checkpoint rol
       openrouterApiKey: "",
       githubGatewayUrl: "",
       githubToken: "",
-      slackGatewayUrl: "",
-      slackBotToken: "",
       searchGatewayUrl: "",
       tavilyApiKey: "",
     });
@@ -120,11 +118,11 @@ test("End-to-end Nightshift engine executes 3 distinct workflows, checkpoint rol
     const memories = db.searchMemories("Fly.io Sprites retry");
     assert.ok(memories.length >= 2, `Expected >=2 shared memories, got ${memories.length}`);
 
-    // 4. Workflow 3: Content Creation pulling Shared Memory -> Blog + Social Thread + Staged Slack
+    // 4. Workflow 3: Content Creation pulling Shared Memory -> Blog + Social Thread
     const content = scheduler.createAndDispatchJob(
       {
         title: "Nightshift Launch Pack",
-        objective: "Write a launch blog post, 5-post X thread, and stage a Slack announcement.",
+        objective: "Write a launch blog post, and 5-post X thread.",
         domainHint: "content",
       },
       true,
@@ -135,13 +133,13 @@ test("End-to-end Nightshift engine executes 3 distinct workflows, checkpoint rol
     // 5. Morning Briefing & 1-click StagedAction Approval
     const briefing = policy.buildMorningBriefing();
     assert.equal(briefing.headline.completedJobs, 3);
-    assert.equal(briefing.headline.pendingDecisions, 2); // Draft PR + Slack post
+    assert.equal(briefing.headline.pendingDecisions, 1); // Draft PR
 
     const approvedPr = await policy.decideStagedAction(engActions[0].id, "approve");
     assert.equal(approvedPr.action.status, "APPROVED_EXECUTED");
 
     const briefingAfter = policy.buildMorningBriefing();
-    assert.equal(briefingAfter.headline.pendingDecisions, 1);
+    assert.equal(briefingAfter.headline.pendingDecisions, 0);
 
     db.close();
   } finally {

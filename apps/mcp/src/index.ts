@@ -17,11 +17,14 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+/** Name of the connected agent, from the MCP initialize request. */
+let clientName = "";
+
 const TOOLS = [
   {
     name: "nightshift_delegate_jobs",
     description:
-      "Delegate one or more asynchronous background Jobs to Nightshift (running on Fly.io Sprites). Use this whenever the user asks to work on tasks overnight, in the background, while they sleep, or hand off engineering, research, or content deliverables to return to later.",
+      "Add one or more tasks to the Nightshift board (running on Fly.io Sprites). Use this when the user asks to work on tasks overnight, in the background, or while they sleep. Before you call it, ask the user every question that could stop the work at night. The tasks wait on the board until the user agrees and you call nightshift_start_night.",
     inputSchema: {
       type: "object",
       properties: {
@@ -45,6 +48,11 @@ const TOOLS = [
                 enum: ["engineering", "research", "content"],
                 description: "Optional domain hint; Nightshift also infers capabilities automatically.",
               },
+              priority: { type: "string", enum: ["high", "normal", "low"], description: "Order of the work. Default normal." },
+              timeLimitMinutes: {
+                type: "number",
+                description: "Time limit for the task, 5 to 240 minutes. A task at its limit moves aside, so it does not block the others. Default 15.",
+              },
               maxBudgetUsd: { type: "number", description: "Spend cap in USD (default 1.5)." },
               approvalMode: {
                 type: "string",
@@ -60,9 +68,19 @@ const TOOLS = [
           },
           minItems: 1,
         },
+        startNow: {
+          type: "boolean",
+          description: "Start without waiting for the user to agree to the board. Use only when the user asks for it. Default false.",
+        },
       },
       required: ["jobs"],
     },
+  },
+  {
+    name: "nightshift_start_night",
+    description:
+      "Start all tasks that wait on the Nightshift board. Call this only after the user saw the board and agreed to it. Then tell the user that they can go to sleep.",
+    inputSchema: { type: "object", properties: {} },
   },
   {
     name: "nightshift_morning_briefing",
@@ -76,7 +94,7 @@ const TOOLS = [
   {
     name: "nightshift_board",
     description:
-      "List all Nightshift jobs grouped like a Kanban board (Queued, Running, Waiting for Decision, Completed, Failed).",
+      "Show the Nightshift board: tonight, working, more_time, attention (review a choice or a failure), needs_you (stopped before an action that is not easy to undo), and done.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -97,7 +115,7 @@ const TOOLS = [
   {
     name: "nightshift_decide_action",
     description:
-      "Approve and execute (or reject) a staged external action from the Nightshift Morning Briefing (such as opening a Draft PR via GitHub Connector or posting to Slack).",
+      "Approve and execute (or reject) a staged external action from the Nightshift Morning Briefing (such as opening a Draft PR via the GitHub Connector).",
     inputSchema: {
       type: "object",
       properties: {
@@ -158,9 +176,13 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
           context: j.context ? String(j.context) : undefined,
           domainHint: j.domainHint ? String(j.domainHint) : undefined,
           simulateFailureOnce: Boolean(j.simulateFailureOnce),
+          priority: j.priority,
+          source: clientName || undefined,
+          hold: args.startNow !== true,
           constraints: {
             maxBudgetUsd: typeof j.maxBudgetUsd === "number" ? j.maxBudgetUsd : 1.5,
-            maxDurationSec: 900,
+            maxDurationSec:
+              typeof j.timeLimitMinutes === "number" ? Math.round(Math.min(240, Math.max(5, j.timeLimitMinutes)) * 60) : 900,
             maxTasks: 6,
             approvalMode: String(j.approvalMode ?? "stage_for_briefing"),
           },
@@ -169,38 +191,26 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       }
       return {
         dispatchedCount: created.length,
+        nextStep:
+          args.startNow === true
+            ? "The tasks started."
+            : "Show this list to the user. When they agree, call nightshift_start_night.",
         dashboardUrl: BASE_URL,
         jobs: created,
       };
     }
 
+    case "nightshift_start_night":
+      return apiFetch("POST", "/api/night/start");
+
     case "nightshift_morning_briefing":
       return apiFetch("GET", "/api/briefing");
 
     case "nightshift_board": {
-      const [{ jobs }, briefing] = (await Promise.all([
-        apiFetch("GET", "/api/jobs"),
-        apiFetch("GET", "/api/briefing"),
-      ])) as [
-        { jobs: Array<{ id: string; title: string; status: string; spentUsd: number }> },
-        { pendingActions: Array<{ jobId: string }> },
-      ];
-      const pendingIds = new Set(briefing.pendingActions.map((a) => a.jobId));
-      return {
-        dashboardUrl: BASE_URL,
-        columns: {
-          queued_or_planning: jobs.filter((j) => ["QUEUED", "PLANNING"].includes(j.status)),
-          running_or_verifying: jobs.filter((j) => ["RUNNING", "VERIFYING"].includes(j.status)),
-          waiting_for_decision: jobs.filter(
-            (j) =>
-              j.status === "AWAITING_PLAN_APPROVAL" ||
-              j.status === "NEEDS_ATTENTION" ||
-              (j.status === "COMPLETED" && pendingIds.has(j.id)),
-          ),
-          completed: jobs.filter((j) => j.status === "COMPLETED" && !pendingIds.has(j.id)),
-          failed_or_cancelled: jobs.filter((j) => ["FAILED", "CANCELLED"].includes(j.status)),
-        },
-      };
+      const board = (await apiFetch("GET", "/api/board")) as { cards: Array<{ column: string }> };
+      const columns: Record<string, unknown[]> = {};
+      for (const card of board.cards) (columns[card.column] ??= []).push(card);
+      return { dashboardUrl: BASE_URL, columns };
     }
 
     case "nightshift_job_status": {
@@ -241,6 +251,8 @@ async function handleRequest(req: JsonRpcRequest): Promise<void> {
 
   try {
     if (req.method === "initialize") {
+      const info = req.params?.clientInfo as { name?: unknown; title?: unknown } | undefined;
+      clientName = String(info?.title ?? info?.name ?? "").slice(0, 40);
       send({
         jsonrpc: "2.0",
         id: req.id,

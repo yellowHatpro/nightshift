@@ -25,6 +25,7 @@ export class NightshiftDB {
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.migrate();
+    this.addMissingJobColumns();
   }
 
   private migrate(): void {
@@ -160,6 +161,23 @@ export class NightshiftDB {
     `);
   }
 
+  /** Adds columns that older databases do not have. */
+  private addMissingJobColumns(): void {
+    const existing = new Set(
+      (this.db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>).map((c) => c.name),
+    );
+    const columns: Record<string, string> = {
+      priority: "TEXT NOT NULL DEFAULT 'normal'",
+      source: "TEXT",
+      choices_json: "TEXT NOT NULL DEFAULT '[]'",
+      queued_at: "TEXT",
+      place_json: "TEXT",
+    };
+    for (const [name, type] of Object.entries(columns)) {
+      if (!existing.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
+    }
+  }
+
   close(): void {
     this.db.close();
   }
@@ -173,8 +191,8 @@ export class NightshiftDB {
           id, title, objective, context, domain_hint, constraints_json,
           allowed_connectors_json, expected_deliverables_json, acceptance_criteria_json,
           trigger_json, status, spent_usd, summary, error, simulate_failure_once,
-          created_at, started_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          created_at, started_at, completed_at, priority, source, choices_json, queued_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.id,
@@ -195,10 +213,15 @@ export class NightshiftDB {
         job.createdAt,
         job.startedAt ?? null,
         job.completedAt ?? null,
+        job.priority,
+        job.source ?? null,
+        JSON.stringify(job.choices),
+        job.queuedAt ?? null,
       );
   }
 
   updateJob(id: string, patch: Partial<Job>): void {
+    queueMicrotask(() => this.events.emit("change"));
     const existing = this.getJob(id);
     if (!existing) return;
     const merged: Job = { ...existing, ...patch };
@@ -206,7 +229,7 @@ export class NightshiftDB {
       .prepare(
         `UPDATE jobs SET
           status = ?, spent_usd = ?, summary = ?, error = ?,
-          started_at = ?, completed_at = ?
+          started_at = ?, completed_at = ?, priority = ?, choices_json = ?, queued_at = ?, place_json = ?
         WHERE id = ?`,
       )
       .run(
@@ -216,6 +239,10 @@ export class NightshiftDB {
         merged.error ?? null,
         merged.startedAt ?? null,
         merged.completedAt ?? null,
+        merged.priority,
+        JSON.stringify(merged.choices),
+        merged.queuedAt ?? null,
+        merged.place ? JSON.stringify(merged.place) : null,
         id,
       );
   }
@@ -227,8 +254,16 @@ export class NightshiftDB {
 
   listJobs(limit = 50): Job[] {
     const rows = this.db
-      .prepare("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?")
+      .prepare("SELECT * FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT ?")
       .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapJob(r));
+  }
+
+  listJobsByStatus(statuses: Job["status"][]): Job[] {
+    const marks = statuses.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(`SELECT * FROM jobs WHERE status IN (${marks}) ORDER BY created_at ASC, rowid ASC`)
+      .all(...statuses) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapJob(r));
   }
 
@@ -249,6 +284,11 @@ export class NightshiftDB {
       summary: row.summary ? String(row.summary) : undefined,
       error: row.error ? String(row.error) : undefined,
       simulateFailureOnce: Boolean(row.simulate_failure_once),
+      priority: String(row.priority ?? "normal") as Job["priority"],
+      source: row.source ? String(row.source) : undefined,
+      choices: JSON.parse(String(row.choices_json ?? "[]")),
+      queuedAt: row.queued_at ? String(row.queued_at) : undefined,
+      place: row.place_json ? JSON.parse(String(row.place_json)) : undefined,
       createdAt: String(row.created_at),
       startedAt: row.started_at ? String(row.started_at) : undefined,
       completedAt: row.completed_at ? String(row.completed_at) : undefined,
@@ -296,6 +336,7 @@ export class NightshiftDB {
   }
 
   updateTask(id: string, patch: Partial<TaskNode>): void {
+    queueMicrotask(() => this.events.emit("change"));
     const existing = this.getTask(id);
     if (!existing) return;
     const m: TaskNode = { ...existing, ...patch };
@@ -600,7 +641,7 @@ export class NightshiftDB {
       id: Number(res.lastInsertRowid),
       createdAt,
     };
-    this.events.emit("event", full);
+    this.events.emit("change");
     this.events.emit(`job:${event.jobId}`, full);
     return full;
   }

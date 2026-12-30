@@ -154,7 +154,7 @@ export class DagPlanner {
         },
         {
           key: "stage_pr",
-          title: "Stage Draft Pull Request for Morning Briefing",
+          title: "Prepare a draft pull request",
           instructions: `Package the verified diff, test logs, and summary into a StagedAction to open a Draft PR via the GitHub Connector (merge remains hard-blocked by policy) and record engineering learnings to Shared Memory.`,
           dependsOn: ["implement"],
           capabilityId: cap,
@@ -230,13 +230,13 @@ export class DagPlanner {
         },
         {
           key: "stage_publish",
-          title: "Verify pack & stage Slack announcement",
-          instructions: `Cross-check the blog post and social thread for consistency, assemble the final launch pack manifest, and stage a Slack channel announcement for 1-click approval in the Morning Briefing.`,
+          title: "Assemble launch pack",
+          instructions: `Cross-check the blog post and social thread for consistency and assemble the final launch pack manifest.`,
           dependsOn: ["draft_blog", "draft_social"],
           capabilityId: writerCap,
           runtime: "openrouter_loop",
-          connectorScopes: ["openrouter", "slack"],
-          riskLevel: "STAGED_EXTERNAL",
+          connectorScopes: ["openrouter"],
+          riskLevel: "WORKSPACE_WRITE",
           verifiers: [
             {
               type: "json_valid",
@@ -250,7 +250,7 @@ export class DagPlanner {
       ];
       return {
         rationale:
-          "Decomposed content job with parallel drafting branches (blog + social thread) fed by Shared Memory, ending in a verified launch pack and staged Slack approval.",
+          "Decomposed content job with parallel drafting branches (blog + social thread) fed by Shared Memory, ending in a verified launch pack.",
         tasks,
       };
     }

@@ -1,12 +1,17 @@
 import crypto from "node:crypto";
 import {
+  boardColumn,
   getBlockedTasks,
   getRunnableTasks,
+  selectNextJob,
+  waitingScore,
+  type BoardColumn,
   type ConnectorGrant,
   type CreateJobInput,
   type Job,
   type TaskNode,
 } from "@nightshift/core";
+import { listBoard } from "./board.js";
 import type { TaskExecutor } from "./agent-loop.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftDB } from "./db.js";
@@ -22,14 +27,29 @@ const DEFAULT_GRANTS: ConnectorGrant[] = [
     allowedEndpoints: ["/repos/*/pulls", "/repos/*/issues*", "/repos/*/contents/*"],
     blockedEndpoints: ["/repos/*/merges*", "/repos/*/pulls/*/merge", "/admin/*"],
   },
-  { connector: "slack", allowedEndpoints: ["/chat.postMessage"], blockedEndpoints: ["/admin.*"] },
   { connector: "search", allowedEndpoints: ["/search*"], blockedEndpoints: [] },
 ];
 
+const COLUMN_TITLE: Record<BoardColumn, string> = {
+  tonight: "Tonight",
+  working: "Working",
+  more_time: "Needs more time",
+  attention: "Needs attention",
+  needs_you: "Needs you",
+  done: "Done",
+};
+
+/** A job that was interrupted this many times is stopped, so it cannot restart forever. */
+const MAX_RECOVERIES = 3;
+
 export class JobScheduler {
   private readonly activeJobs = new Set<string>();
-  private readonly cancelledJobs = new Set<string>();
+  private readonly waiters = new Map<string, Array<(job: Job) => void>>();
+  private readonly stoppedJobs = new Set<string>();
   private cronTimer?: NodeJS.Timeout;
+  private jobStarts = 0;
+  /** Set while the whole worker is restored. A new job waits for it. */
+  private wholeRestore?: Promise<unknown>;
 
   constructor(
     private readonly db: NightshiftDB,
@@ -38,6 +58,7 @@ export class JobScheduler {
     private readonly executor: TaskExecutor,
     private readonly verifier: TaskVerifier,
     private readonly worker: WorkerClient,
+    private readonly maxParallel = 3,
   ) {}
 
   startCronLoop(intervalMs = 60_000): void {
@@ -83,7 +104,7 @@ export class JobScheduler {
     });
   }
 
-  createAndDispatchJob(input: CreateJobInput, waitForCompletion = false): { job: Job; donePromise: Promise<Job> } {
+  createAndDispatchJob(input: CreateJobInput): { job: Job; donePromise: Promise<Job> } {
     const now = new Date().toISOString();
     const job: Job = {
       id: `job_${crypto.randomBytes(4).toString("hex")}`,
@@ -105,8 +126,23 @@ export class JobScheduler {
       status: "QUEUED",
       spentUsd: 0,
       simulateFailureOnce: Boolean(input.simulateFailureOnce),
+      priority: input.priority ?? "normal",
+      source: input.source,
+      choices: [],
       createdAt: now,
     };
+
+    if (input.hold) {
+      const held: Job = { ...job, status: "READY" };
+      this.db.insertJob(held);
+      this.db.appendEvent({
+        jobId: job.id,
+        level: "info",
+        type: "job.ready",
+        message: "Added to the board. It starts when you start the night.",
+      });
+      return { job: held, donePromise: Promise.resolve(held) };
+    }
 
     this.db.insertJob(job);
     this.db.appendEvent({
@@ -116,19 +152,230 @@ export class JobScheduler {
       message: `Job "${job.title}" queued (budget $${job.constraints.maxBudgetUsd.toFixed(2)}, mode=${job.constraints.approvalMode})`,
     });
 
-    const donePromise = this.runJob(job.id);
-    if (!waitForCompletion) {
-      donePromise.catch(() => {
-        // Errors are persisted on the job record and event stream
+    return { job, donePromise: this.enqueue(job.id) };
+  }
+
+  /** Puts a job in the queue. The promise resolves when the job stops for any reason. */
+  private enqueue(jobId: string): Promise<Job> {
+    this.db.updateJob(jobId, {
+      status: "QUEUED",
+      queuedAt: new Date().toISOString(),
+      error: undefined,
+      completedAt: undefined,
+      place: undefined,
+    });
+    const done = new Promise<Job>((resolve) => {
+      this.waiters.set(jobId, [...(this.waiters.get(jobId) ?? []), resolve]);
+    });
+    this.pump();
+    return done;
+  }
+
+  /** Starts waiting jobs while there is a free place. */
+  private pump(): void {
+    for (;;) {
+      const waiting = this.db.listJobsByStatus(["QUEUED"]).filter((j) => !this.activeJobs.has(j.id));
+      const running = [...this.activeJobs].map((id) => this.db.getJob(id)).filter((j): j is Job => j !== null);
+      const next = selectNextJob(waiting, running, this.maxParallel);
+      if (!next) return;
+      this.activeJobs.add(next.id);
+      this.db.updateJob(next.id, { place: undefined });
+      void this.runJob(next.id).then((job) => {
+        this.settle(job);
+        this.pump();
       });
     }
-    return { job, donePromise };
+  }
+
+  private settle(job: Job): void {
+    for (const resolve of this.waiters.get(job.id) ?? []) resolve(job);
+    this.waiters.delete(job.id);
+  }
+
+  /** Starts every job that the user agreed to on the board. */
+  startNight(): Job[] {
+    const ready = this.db.listJobsByStatus(["READY"]);
+    const queuedAt = new Date().toISOString();
+    for (const job of ready) {
+      this.db.updateJob(job.id, { status: "QUEUED", queuedAt, completedAt: undefined });
+      this.db.appendEvent({
+        jobId: job.id,
+        level: "info",
+        type: "job.queued",
+        message: "The night started. This job waits for a free place.",
+      });
+    }
+    this.pump();
+    return ready;
+  }
+
+  /** Continues a stopped job. Finished steps are kept, and the job gets a new time limit. */
+  continueJob(jobId: string): Job {
+    const job = this.db.getJob(jobId);
+    if (!job) throw new Error("Job not found");
+    if (!["NEEDS_MORE_TIME", "NEEDS_ATTENTION", "FAILED"].includes(job.status) || this.activeJobs.has(jobId)) {
+      throw new Error("This job cannot continue now");
+    }
+    this.db.appendEvent({ jobId, level: "info", type: "job.continued", message: "You continued this job." });
+    void this.enqueue(jobId);
+    return this.db.getJob(jobId)!;
+  }
+
+  /**
+   * Moves a job to a place on the board. The user can move every job to every column.
+   * A move never approves an action outside Nightshift.
+   * Returns a message when the result is not clear from the board.
+   */
+  moveJob(jobId: string, to: BoardColumn, beforeId?: string): { message?: string } {
+    const job = this.db.getJob(jobId);
+    const from = job && boardColumn(job, this.db.listStagedActions(jobId));
+    if (!job || !from) throw new Error("This task is not on the board");
+    const starts = this.isStarting(jobId);
+
+    let message: string | undefined;
+    // A job that starts now can still show in Tonight for a moment.
+    if (starts ? to !== "working" && (from !== to || to === "tonight") : from !== to) {
+      if (to === "tonight" || to === "working") message = this.queueAgain(job, to);
+      else this.holdIn(job, to);
+    }
+    this.placeOnBoard(jobId, to, beforeId);
+    this.pump();
+    if (to === "working" && from !== to && this.db.getJob(jobId)?.status === "QUEUED" && !this.isStarting(jobId)) {
+      message = "All places are in use. This task starts when a place is free.";
+    }
+    return { message };
+  }
+
+  private isStarting(jobId: string): boolean {
+    return this.activeJobs.has(jobId) && !this.stoppedJobs.has(jobId);
+  }
+
+  /** Stops the current run. The step in progress ends first, and finished steps are kept. */
+  private stopRun(jobId: string): void {
+    if (this.activeJobs.has(jobId)) this.stoppedJobs.add(jobId);
+    else this.settle(this.db.getJob(jobId)!);
+  }
+
+  /** Lets a job wait for the night, or start at the next free place. */
+  private queueAgain(job: Job, to: "tonight" | "working"): string | undefined {
+    const again = job.status === "COMPLETED";
+    if (again) this.resetJob(job);
+    else if (["PLANNING", "RUNNING", "VERIFYING", "QUEUED"].includes(job.status)) this.stopRun(job.id);
+    this.db.updateJob(job.id, {
+      status: to === "tonight" ? "READY" : "QUEUED",
+      queuedAt: to === "tonight" ? undefined : new Date().toISOString(),
+      error: undefined,
+      completedAt: to === "tonight" && !again ? new Date().toISOString() : undefined,
+      place: { column: to, order: 0, held: to === "working" },
+    });
+    this.db.appendEvent({
+      jobId: job.id,
+      level: "info",
+      type: to === "tonight" ? "job.held" : "job.queued",
+      message: `You moved this job to ${to === "tonight" ? "Tonight" : "Working"}.${job.status === "AWAITING_PLAN_APPROVAL" ? " This approves its plan." : ""}`,
+    });
+    return again ? "This task runs again from its first step." : undefined;
+  }
+
+  /** Prepares a completed job to run again. Its files stay. Actions that still wait are rejected, because the new run makes new ones. */
+  private resetJob(job: Job): void {
+    for (const t of this.db.listTasksForJob(job.id)) {
+      this.db.updateTask(t.id, {
+        status: "PENDING",
+        attempts: 0,
+        outputSummary: undefined,
+        error: undefined,
+        startedAt: undefined,
+        completedAt: undefined,
+      });
+    }
+    for (const a of this.db.listStagedActions(job.id)) {
+      if (a.status === "PENDING_APPROVAL") this.db.updateStagedAction(a.id, "REJECTED", "The job runs again");
+    }
+    this.db.updateJob(job.id, { choices: [], summary: undefined, spentUsd: 0, startedAt: undefined });
+  }
+
+  /** Keeps a job in a column where work does not run. Work in progress stops. */
+  private holdIn(job: Job, to: BoardColumn): void {
+    const patch: Partial<Job> = {};
+    if (["READY", "QUEUED", "PLANNING", "RUNNING", "VERIFYING"].includes(job.status)) {
+      this.stopRun(job.id);
+      const tasks = this.db.listTasksForJob(job.id);
+      const done = tasks.filter((t) => t.status === "SUCCEEDED").length;
+      patch.status = "NEEDS_MORE_TIME";
+      patch.completedAt = new Date().toISOString();
+      patch.summary = tasks.length > 0 ? `You stopped this task. ${done} of ${tasks.length} steps are finished.` : "You moved this task here. It did not start.";
+    }
+    if (to === "done" && job.status === "COMPLETED") {
+      patch.choices = job.choices.map((c) => (c.review === "open" ? { ...c, review: "kept" } : c));
+    }
+    const natural = boardColumn({ ...job, ...patch, place: undefined }, this.db.listStagedActions(job.id));
+    this.db.updateJob(job.id, { ...patch, place: { column: to, order: 0, held: natural !== to } });
+    this.db.appendEvent({
+      jobId: job.id,
+      level: "info",
+      type: "job.moved",
+      message: `You moved this job to ${COLUMN_TITLE[to]}.`,
+    });
+  }
+
+  /**
+   * Puts a job before another one in its column, or at the end.
+   * In Tonight, if the new place needs another priority, the job takes the priority of the job next to it.
+   */
+  private placeOnBoard(jobId: string, column: BoardColumn, beforeId?: string): void {
+    const now = Date.now();
+    const all = listBoard(this.db).filter((r) => r.column === column || r.job.id === jobId).map((r) => r.job);
+    const moved = all.find((j) => j.id === jobId);
+    if (!moved) return;
+    const order = all.filter((j) => j !== moved);
+    const found = order.findIndex((j) => j.id === beforeId);
+    const index = found < 0 ? order.length : found;
+    const [previous, next] = [order[index - 1], order[index]];
+    order.splice(index, 0, moved);
+    order.forEach((j, i) => {
+      const held = j.place?.column === column && j.place.held;
+      this.db.updateJob(j.id, { place: { column, order: i, held } });
+    });
+    if (column !== "tonight") return;
+    const score = waitingScore(moved, now);
+    const like =
+      previous && score < waitingScore(previous, now) ? previous : next && score > waitingScore(next, now) ? next : undefined;
+    if (like) {
+      this.db.updateJob(jobId, {
+        priority: like.priority,
+        queuedAt: moved.status === "QUEUED" ? like.queuedAt : undefined,
+      });
+    }
+  }
+
+  /** Puts interrupted work back in the queue, for example after the Sprite restarted. */
+  recoverInterruptedJobs(): void {
+    for (const job of this.db.listJobsByStatus(["PLANNING", "RUNNING", "VERIFYING"])) {
+      const recoveries = this.db.listEventsForJob(job.id, 5000).filter((e) => e.type === "job.recovered").length;
+      if (recoveries >= MAX_RECOVERIES) {
+        this.db.updateJob(job.id, {
+          status: "FAILED",
+          error: `Stopped after ${MAX_RECOVERIES} interruptions.`,
+          completedAt: new Date().toISOString(),
+        });
+        continue;
+      }
+      this.db.updateJob(job.id, { status: "QUEUED" });
+      this.db.appendEvent({
+        jobId: job.id,
+        level: "warn",
+        type: "job.recovered",
+        message: "Nightshift restarted. This job continues from its last finished step.",
+      });
+    }
+    this.pump();
   }
 
   cancelJob(jobId: string): Job | null {
-    this.cancelledJobs.add(jobId);
     const job = this.db.getJob(jobId);
     if (!job) return null;
+    if (this.activeJobs.has(jobId)) this.stoppedJobs.add(jobId);
     this.db.updateJob(jobId, {
       status: "CANCELLED",
       completedAt: new Date().toISOString(),
@@ -139,7 +386,9 @@ export class JobScheduler {
       type: "job.cancelled",
       message: "Job cancelled by user.",
     });
-    return this.db.getJob(jobId);
+    const cancelled = this.db.getJob(jobId)!;
+    if (!this.activeJobs.has(jobId)) this.settle(cancelled);
+    return cancelled;
   }
 
   approvePlanAndResume(jobId: string): Promise<Job> {
@@ -154,19 +403,29 @@ export class JobScheduler {
       type: "plan.approved",
       message: "Execution plan approved by user. Starting DAG execution.",
     });
-    return this.executePlannedDag(jobId);
+    return this.enqueue(jobId);
   }
 
-  async runJob(jobId: string): Promise<Job> {
-    if (this.activeJobs.has(jobId)) {
-      return this.db.getJob(jobId)!;
-    }
-    this.activeJobs.add(jobId);
-
+  /** Runs one job. Only pump() calls this, after it reserves a place in activeJobs. */
+  private async runJob(jobId: string): Promise<Job> {
+    this.jobStarts += 1;
     try {
-      return await withSpriteKeepAwake(`nightshift-${jobId}`, async () => {
+      await this.wholeRestore?.catch(() => undefined);
+      return await withSpriteKeepAwake(async () => {
         const job = this.db.getJob(jobId);
         if (!job) throw new Error(`Job not found: ${jobId}`);
+        if (this.stoppedJobs.has(jobId)) return job;
+
+        // A job that already has a plan continues with its unfinished steps.
+        const existingTasks = this.db.listTasksForJob(jobId);
+        if (existingTasks.length > 0) {
+          for (const t of existingTasks) {
+            if (t.status !== "SUCCEEDED" && t.status !== "PENDING") {
+              this.db.updateTask(t.id, { status: "PENDING", error: undefined, completedAt: undefined });
+            }
+          }
+          return this.executePlannedDag(jobId);
+        }
 
         // Phase 1: Planning
         this.db.updateJob(jobId, { status: "PLANNING", startedAt: new Date().toISOString() });
@@ -179,6 +438,8 @@ export class JobScheduler {
         });
 
         const { plan, mode, costUsd } = await this.planner.planJob(job, this.capabilities.list(), memories);
+        // Do not save this plan. A later run must plan again, so that the user can still approve the plan.
+        if (this.stoppedJobs.has(jobId)) return this.db.getJob(jobId)!;
         const keyToId = new Map<string, string>();
         for (const pt of plan.tasks) {
           keyToId.set(pt.key, `task_${crypto.randomBytes(4).toString("hex")}`);
@@ -227,6 +488,7 @@ export class JobScheduler {
         return this.executePlannedDag(jobId);
       });
     } catch (err) {
+      if (this.stoppedJobs.has(jobId)) return this.db.getJob(jobId)!;
       const msg = err instanceof Error ? err.message : String(err);
       this.db.updateJob(jobId, {
         status: "FAILED",
@@ -242,13 +504,17 @@ export class JobScheduler {
       return this.db.getJob(jobId)!;
     } finally {
       this.activeJobs.delete(jobId);
-      this.cancelledJobs.delete(jobId);
+      this.stoppedJobs.delete(jobId);
     }
   }
 
   private async executePlannedDag(jobId: string): Promise<Job> {
-    this.db.updateJob(jobId, { status: "RUNNING" });
+    this.db.updateJob(jobId, {
+      status: "RUNNING",
+      startedAt: this.db.getJob(jobId)?.startedAt ?? new Date().toISOString(),
+    });
     const startMs = Date.now();
+    let outOfTime = false;
 
     // Ensure Worker Sprite is healthy before starting
     const workerHealth = await this.worker.health();
@@ -260,7 +526,7 @@ export class JobScheduler {
     });
 
     while (true) {
-      if (this.cancelledJobs.has(jobId)) {
+      if (this.stoppedJobs.has(jobId)) {
         return this.db.getJob(jobId)!;
       }
 
@@ -294,12 +560,13 @@ export class JobScheduler {
         }
         break;
       }
-      if ((Date.now() - startMs) / 1000 > job.constraints.maxDurationSec) {
+      if ((Date.now() - startMs) / 1000 >= job.constraints.maxDurationSec) {
+        outOfTime = true;
         this.db.appendEvent({
           jobId,
-          level: "error",
+          level: "warn",
           type: "timeout.exceeded",
-          message: `Job wall-clock cap (${job.constraints.maxDurationSec}s) exceeded.`,
+          message: `Reached the time limit of ${Math.round(job.constraints.maxDurationSec / 60)} min. Finished steps are saved.`,
         });
         break;
       }
@@ -315,10 +582,19 @@ export class JobScheduler {
         });
       }
 
-      await Promise.all(batch.map((t) => this.runSingleTaskWithRetry(jobId, t.id)));
+      await Promise.all(batch.map((t) => this.runSingleTaskWithRetry(jobId, t.id, batch.length > 1)));
     }
 
     const finalTasks = this.db.listTasksForJob(jobId);
+    if (outOfTime) {
+      const done = finalTasks.filter((t) => t.status === "SUCCEEDED").length;
+      this.db.updateJob(jobId, {
+        status: "NEEDS_MORE_TIME",
+        summary: `${done} of ${finalTasks.length} steps are finished and saved.`,
+        completedAt: new Date().toISOString(),
+      });
+      return this.db.getJob(jobId)!;
+    }
     const allSucceeded = finalTasks.length > 0 && finalTasks.every((t) => t.status === "SUCCEEDED");
     const anyFailed = finalTasks.some((t) => t.status === "FAILED" || t.status === "BLOCKED");
     const stagedCount = this.db.listStagedActions(jobId).length;
@@ -326,8 +602,8 @@ export class JobScheduler {
 
     const finalStatus = allSucceeded ? "COMPLETED" : anyFailed ? "NEEDS_ATTENTION" : "COMPLETED";
     const summary = allSucceeded
-      ? `Completed ${finalTasks.length}/${finalTasks.length} verified tasks · ${artifactCount} artifact(s) · ${stagedCount} staged approval(s) ready in Morning Briefing.`
-      : `Completed ${finalTasks.filter((t) => t.status === "SUCCEEDED").length}/${finalTasks.length} tasks; review failures in Morning Briefing.`;
+      ? `All ${finalTasks.length} steps passed their checks. Files saved: ${artifactCount}. Actions that wait for approval: ${stagedCount}.`
+      : `Completed ${finalTasks.filter((t) => t.status === "SUCCEEDED").length}/${finalTasks.length} steps. Review the failed step, then continue or remove the task.`;
 
     this.db.updateJob(jobId, {
       status: finalStatus,
@@ -343,16 +619,52 @@ export class JobScheduler {
     return this.db.getJob(jobId)!;
   }
 
-  private async runSingleTaskWithRetry(jobId: string, taskId: string): Promise<void> {
+  /**
+   * Undoes a failed attempt, but never the work of another step or job.
+   * A Sprite checkpoint covers the whole worker, so it is safe only when no other job had a turn since then.
+   */
+  private async rollBack(
+    jobId: string,
+    taskId: string,
+    checkpoint: { id: string; safeForWholeWorker: () => boolean },
+    parallelStep: boolean,
+    nextAttempt: number,
+  ): Promise<void> {
+    const log = (type: string, message: string) => this.db.appendEvent({ jobId, taskId, level: "warn", type, message });
+    if (parallelStep) {
+      log("checkpoint.skipped", `Attempt ${nextAttempt} starts without a rollback, because another step used the same folder.`);
+      return;
+    }
+    if (!checkpoint.safeForWholeWorker()) {
+      const { waitMs } = await this.worker.restoreCheckpoint(checkpoint.id, jobId);
+      log("checkpoint.restored", `Rolled back only the folder of this task in ${waitMs}ms before attempt ${nextAttempt}. Other tasks continue.`);
+      return;
+    }
+    const restore = this.worker.restoreCheckpoint(checkpoint.id);
+    this.wholeRestore = restore;
+    try {
+      const { restored, waitMs } = await restore;
+      log("checkpoint.restored", `Rolled back the worker to ${restored} in ${waitMs}ms before attempt ${nextAttempt}`);
+    } finally {
+      this.wholeRestore = undefined;
+    }
+  }
+
+  private async runSingleTaskWithRetry(jobId: string, taskId: string, parallelStep: boolean): Promise<void> {
     const job = this.db.getJob(jobId)!;
     const task = this.db.getTask(taskId)!;
     const capability = this.capabilities.get(task.capabilityId) ?? this.capabilities.list()[0];
 
-    let preCheckpointId: string | undefined;
+    let checkpoint: { id: string; safeForWholeWorker: () => boolean } | undefined;
     if (task.riskLevel !== "READ_ONLY") {
-      const cp = await this.worker.createCheckpoint(`pre-${jobId}-${taskId}`);
-      preCheckpointId = cp.checkpointId;
-      this.db.updateTask(taskId, { preCheckpointId });
+      const alone = this.activeJobs.size === 1;
+      const starts = this.jobStarts;
+      const cp = await this.worker.createCheckpoint(`pre-${jobId}-${taskId}`, jobId);
+      checkpoint = {
+        id: cp.checkpointId,
+        safeForWholeWorker: () => alone && this.activeJobs.size === 1 && this.jobStarts === starts,
+      };
+      this.db.updateTask(taskId, { preCheckpointId: cp.checkpointId });
       this.db.appendEvent({
         jobId,
         taskId,
@@ -448,17 +760,6 @@ export class JobScheduler {
           type: "verification.failed",
           message: previousFeedback,
         });
-
-        if (attempt < task.maxAttempts && task.rollbackOnRetry && preCheckpointId) {
-          const restored = await this.worker.restoreCheckpoint(preCheckpointId);
-          this.db.appendEvent({
-            jobId,
-            taskId,
-            level: "warn",
-            type: "checkpoint.restored",
-            message: `Rolled back Worker Sprite to ${restored.restored} in ${restored.waitMs}ms before retry #${attempt + 1}`,
-          });
-        }
       } catch (err) {
         previousFeedback = err instanceof Error ? err.message : String(err);
         this.db.appendEvent({
@@ -468,9 +769,10 @@ export class JobScheduler {
           type: "task.error",
           message: `Attempt ${attempt} threw error: ${previousFeedback}`,
         });
-        if (attempt < task.maxAttempts && task.rollbackOnRetry && preCheckpointId) {
-          await this.worker.restoreCheckpoint(preCheckpointId);
-        }
+      }
+
+      if (attempt < task.maxAttempts && task.rollbackOnRetry && checkpoint) {
+        await this.rollBack(jobId, taskId, checkpoint, parallelStep, attempt + 1);
       }
     }
 

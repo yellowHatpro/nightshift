@@ -10,15 +10,17 @@ CTRL="${CTRL_SPRITE:-nightshift-ctrl}"
 if [ ! -f .env.ctrl ]; then
   cat > .env.ctrl <<EOF
 PORT=8080
-NIGHTSHIFT_PASSWORD=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
-NIGHTSHIFT_PUBLIC_DEMO=true
+NIGHTSHIFT_PASSWORD=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+NIGHTSHIFT_WEBHOOK_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+# Set to true to let everyone read the board. Changes always need the password.
+NIGHTSHIFT_PUBLIC_VIEW=false
 NIGHTSHIFT_DATA_DIR=/home/sprite/nightshift-data
 # Set your Fly Sprites Connectors Gateway URLs below:
 # OPENROUTER_GATEWAY_URL=http://sprite.internal/v1/gateway/openrouter/<connection-id>
 # GITHUB_GATEWAY_URL=http://sprite.internal/v1/gateway/github/<connection-id>
-# SLACK_GATEWAY_URL=http://sprite.internal/v1/gateway/slack/<connection-id>
 # SEARCH_GATEWAY_URL=http://sprite.internal/v1/gateway/custom/<connection-id>
 EOF
+  chmod 600 .env.ctrl
   echo "Created .env.ctrl — add your Sprites Connector gateway URLs and re-run if needed."
 fi
 
@@ -63,3 +65,4 @@ echo "3/3 Starting/restarting sprite-env service on :8080"
 
 URL=$("$SPRITE" info -s "$CTRL" | awk '/^URL/{print $2}')
 echo "Deployed Nightshift Control Plane: $URL"
+echo "The board asks for the NIGHTSHIFT_PASSWORD value in .env.ctrl."

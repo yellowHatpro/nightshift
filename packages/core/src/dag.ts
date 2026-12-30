@@ -110,7 +110,13 @@ export function isEndpointAllowed(
   allowedEndpoints: string[],
   blockedEndpoints: string[],
 ): { allowed: boolean; reason: string } {
-  const normalized = endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`;
+  const [pathOnly] = endpointPath.split(/[?#]/, 1);
+  const normalized = pathOnly.startsWith("/") ? pathOnly : `/${pathOnly}`;
+
+  // The server can resolve these forms to a different path than the one that the rules see.
+  if (/%(2e|2f|5c|25)/i.test(normalized) || /\\|\/\//.test(normalized) || /\/\.{1,2}(\/|$)/.test(normalized)) {
+    return { allowed: false, reason: "Blocked: the endpoint path is not in its normal form" };
+  }
 
   for (const pattern of blockedEndpoints) {
     if (matchEndpointPattern(normalized, pattern)) {
@@ -133,11 +139,11 @@ export function isEndpointAllowed(
 
 function matchEndpointPattern(path: string, pattern: string): boolean {
   if (pattern === "*" || pattern === "/*") return true;
-  if (pattern.endsWith("/*")) {
+  if (pattern.endsWith("/*") && pattern.indexOf("*") === pattern.length - 1) {
     const prefix = pattern.slice(0, -1);
     return path.startsWith(prefix);
   }
-  if (pattern.endsWith(".*")) {
+  if (pattern.endsWith(".*") && pattern.indexOf("*") === pattern.length - 1) {
     const prefix = pattern.slice(0, -2);
     return path.startsWith(prefix);
   }

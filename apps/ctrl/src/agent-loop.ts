@@ -45,6 +45,23 @@ export class TaskExecutor {
     private readonly connectors: ConnectorGateway,
   ) {}
 
+  /** Saves a choice that the agent made without the user, so the user can review it later. */
+  private recordChoice(jobId: string, question: unknown, chosen: unknown, alternatives: unknown): void {
+    this.db.updateJob(jobId, {
+      choices: [
+        ...this.db.getJob(jobId)!.choices,
+        {
+          id: `choice_${crypto.randomBytes(4).toString("hex")}`,
+          question: String(question ?? "").slice(0, 500),
+          chosen: String(chosen ?? "").slice(0, 500),
+          alternatives: Array.isArray(alternatives) ? alternatives.slice(0, 5).map((a) => String(a).slice(0, 300)) : [],
+          review: "open",
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+  }
+
   async execute(ctx: TaskExecutionContext): Promise<TaskExecutionResult> {
     const { job, task, capability, attempt, previousFailureFeedback } = ctx;
 
@@ -134,10 +151,14 @@ export class TaskExecutor {
       '- {"tool":"exec_shell","command":"..."}',
       '- {"tool":"write_file","path":"artifacts/...","content":"..."}',
       '- {"tool":"read_file","path":"..."}',
-      '- {"tool":"connector_call","connector":"search|github|slack","method":"GET|POST","endpoint":"/...", "payload":{}}',
+      '- {"tool":"connector_call","connector":"search|github","method":"GET|POST","endpoint":"/...", "payload":{}}',
       '- {"tool":"save_memory","namespace":"...","title":"...","content":"...","tags":["..."]}',
-      '- {"tool":"stage_action","title":"...","description":"...","connector":"github|slack","method":"POST","endpoint":"/...", "payload":{}}',
+      '- {"tool":"stage_action","title":"...","description":"...","connector":"github","method":"POST","endpoint":"/...", "payload":{}}',
+      '- {"tool":"record_choice","question":"...","chosen":"...","alternatives":["..."]}',
       '- {"tool":"finish","summary":"...","artifactPaths":["artifacts/..."]}',
+      "The user is asleep. Never ask a question and wait.",
+      "If a decision is not in the instructions and is easy to undo, take the safest option and use record_choice.",
+      "If an action is not easy to undo (delete data, spend money, publish), do not do it. Use stage_action.",
       "Never output prose outside the JSON object.",
     ].join("\n");
 
@@ -211,13 +232,22 @@ export class TaskExecutor {
         } else if (tool === "read_file") {
           toolOutput = await this.worker.readFile(job.id, String(call.path ?? ""));
         } else if (tool === "connector_call") {
-          toolOutput = await this.connectors.callConnector(
-            String(call.connector ?? ""),
-            String(call.method ?? "POST"),
-            String(call.endpoint ?? "/"),
-            call.payload,
-            job.allowedConnectors,
-          );
+          const connector = String(call.connector ?? "");
+          const method = String(call.method ?? "GET").toUpperCase();
+          // The search connector reads with POST. Every other write needs approval.
+          toolOutput =
+            method === "GET" || connector === "search"
+              ? await this.connectors.callConnector(
+                  connector,
+                  method,
+                  String(call.endpoint ?? "/"),
+                  call.payload,
+                  job.allowedConnectors,
+                )
+              : { error: "External writes need approval. Use stage_action." };
+        } else if (tool === "record_choice") {
+          this.recordChoice(job.id, call.question, call.chosen, call.alternatives);
+          toolOutput = { recorded: true };
         } else if (tool === "save_memory") {
           const mem: MemoryRecord = {
             id: `mem_${crypto.randomBytes(4).toString("hex")}`,
@@ -238,7 +268,7 @@ export class TaskExecutor {
             taskId: task.id,
             title: String(call.title ?? "Staged external action"),
             description: String(call.description ?? ""),
-            connector: String(call.connector ?? "slack"),
+            connector: String(call.connector ?? "github"),
             method: (String(call.method ?? "POST").toUpperCase() as StagedAction["method"]),
             endpoint: String(call.endpoint ?? "/"),
             payloadPreview: (call.payload as Record<string, unknown>) ?? {},
@@ -407,7 +437,7 @@ test("rethrows last error when retries are exhausted", async () => {
 }
 `
           : `/**
- * Fixed exponential backoff retry helper with jitter and proper error propagation.
+ * Retry helper with exponential backoff. Throws the last error when all attempts fail.
  */
 export async function retryWithBackoff(fn, { maxRetries = 3, baseDelayMs = 5 } = {}) {
   let lastError;
@@ -427,6 +457,14 @@ export async function retryWithBackoff(fn, { maxRetries = 3, baseDelayMs = 5 } =
 `;
         await this.worker.writeFile(job.id, "src/retry.mjs", implCode);
         const testRun = await this.worker.exec(job.id, "node --test tests/retry.test.mjs");
+        if (!shouldFailThisAttempt) {
+          this.recordChoice(
+            job.id,
+            "The task does not say how many times to retry. What is the default number of attempts?",
+            "Keep the default of 3 attempts",
+            ["5 attempts", "Make the number a required setting"],
+          );
+        }
 
         await recordArtifact(
           "artifacts/patch-summary.md",
@@ -485,7 +523,7 @@ export async function retryWithBackoff(fn, { maxRetries = 3, baseDelayMs = 5 } =
       memoriesCreated.push(mem);
 
       return {
-        summary: "Staged Draft Pull Request for 1-click Morning Briefing approval and saved changelog memory.",
+        summary: "Prepared a draft pull request for approval and saved a changelog memory.",
         costUsd: 0.006,
         runtimeUsed: "openrouter_loop (local-sim)",
         artifacts,
@@ -651,10 +689,10 @@ Instead of hardcoding vertical pipelines, Nightshift decomposes any objective in
 - **Content & Operations:** Pulling cross-job knowledge from Shared Memory to draft grounded launch packs with automated editorial checks.
 
 ## Hardware-Enforced Zero-Trust Security on Fly.io Sprites
-Nightshift splits execution cleanly across two Fly.io Sprites: a trusted Control Plane holding deny-by-default **Sprites Connectors** (OpenRouter, GitHub, Slack, Search) and a zero-credential Worker Sprite that checkpoints before every write step and rolls back automatically on failure.
+Nightshift splits execution cleanly across two Fly.io Sprites: a trusted Control Plane holding deny-by-default **Sprites Connectors** (OpenRouter, GitHub, Search) and a zero-credential Worker Sprite that checkpoints before every write step and rolls back automatically on failure.
 
 ## Wake Up to the Morning Briefing
-External mutations never fire blindly while you sleep. Nightshift stages Draft PRs and Slack announcements for **1-click approval** alongside verifiable receipts—passing test logs, checked links, and checkpoint IDs.
+External mutations never fire blindly while you sleep. Nightshift stages Draft PRs for **1-click approval** alongside verifiable receipts—passing test logs, checked links, and checkpoint IDs.
 `;
       await recordArtifact("artifacts/launch-blog.md", blog, "markdown", "Technical launch blog post");
       return {
@@ -673,7 +711,7 @@ External mutations never fire blindly while you sleep. Nightshift stages Draft P
         "2/ Nightshift is NOT a chatbot. One DAG engine powers engineering fixes, parallel research briefs, and content packs via declarative Capability Packs.",
         "3/ Security first: two-Sprite isolation. Untrusted worker code has ZERO API keys. Credentials stay in Fly Sprites Connectors with endpoint allow/block policies.",
         "4/ Every write step snapshots a Sprite checkpoint. If tests or link checks fail, Nightshift rolls back automatically and retries with real failure evidence.",
-        "5/ Nothing irreversible ships while you sleep. Wake up to a Morning Briefing with receipts and 1-click approvals for Draft PRs and Slack posts.",
+        "5/ Nothing irreversible ships while you sleep. Wake up to a Morning Briefing with receipts and 1-click approvals for Draft PRs.",
       ].join("\n");
       await recordArtifact("artifacts/social-thread.md", thread, "markdown", "5-post launch thread (<280 chars/post)");
       return {
@@ -686,11 +724,11 @@ External mutations never fire blindly while you sleep. Nightshift stages Draft P
       };
     }
 
-    // Final content pack assembly + Staged Slack Announcement
+    // Final content pack assembly
     const manifest = {
       title: job.title,
       generatedAt: now,
-      channels: ["blog", "x_bluesky_thread", "slack_announcement"],
+      channels: ["blog", "x_bluesky_thread"],
       sharedMemoryRecordsUsed: memories.length,
       artifacts: ["artifacts/messaging-outline.md", "artifacts/launch-blog.md", "artifacts/social-thread.md"],
     };
@@ -701,28 +739,8 @@ External mutations never fire blindly while you sleep. Nightshift stages Draft P
       "Verified multi-channel launch pack manifest",
     );
 
-    const slackAction: StagedAction = {
-      id: `act_${crypto.randomBytes(4).toString("hex")}`,
-      jobId: job.id,
-      taskId: task.id,
-      title: `Post Launch Announcement to Slack`,
-      description:
-        "Sends the verified Nightshift launch digest to Slack via the Slack Sprites Connector once approved.",
-      connector: "slack",
-      method: "POST",
-      endpoint: "/chat.postMessage",
-      payloadPreview: {
-        channel: "#nightshift-briefings",
-        text: `🚀 *${job.title}* is ready! Blog post, 5-post launch thread, and verified research receipts are live in today's Nightshift Morning Briefing.`,
-      },
-      status: "PENDING_APPROVAL",
-      createdAt: now,
-    };
-    this.db.insertStagedAction(slackAction);
-    stagedActions.push(slackAction);
-
     return {
-      summary: "Verified multi-channel launch pack and staged Slack announcement for 1-click Morning Briefing approval.",
+      summary: "Verified multi-channel launch pack.",
       costUsd: 0.007,
       runtimeUsed: "openrouter_loop (local-sim)",
       artifacts,

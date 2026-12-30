@@ -53,7 +53,7 @@ export class PolicyAndBriefingService {
     }
 
     if (decision === "reject") {
-      const updated = this.db.updateStagedAction(actionId, "REJECTED", "Rejected by user in Morning Briefing")!;
+      const updated = this.db.updateStagedAction(actionId, "REJECTED", "Rejected by the user")!;
       this.db.appendEvent({
         jobId: job.id,
         taskId: action.taskId,

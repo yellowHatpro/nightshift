@@ -85,16 +85,17 @@ export class WorkerClient {
     return this.request("POST", "/files/list", { jobId, dir }, 20_000);
   }
 
-  createCheckpoint(label: string): Promise<{ checkpointId: string; mode: "sprite" | "local"; durationMs: number }> {
-    return this.request("POST", "/checkpoint/create", { label }, 40_000);
+  createCheckpoint(label: string, jobId?: string): Promise<{ checkpointId: string; mode: "sprite" | "local"; durationMs: number }> {
+    return this.request("POST", "/checkpoint/create", { label, jobId }, 40_000);
   }
 
-  async restoreCheckpoint(checkpointId: string): Promise<{ restored: string; waitMs: number }> {
+  /** Restores the whole worker. With a job ID, it restores only the folder of that job. */
+  async restoreCheckpoint(checkpointId: string, jobId?: string): Promise<{ restored: string; waitMs: number }> {
     const t0 = Date.now();
     const res = await this.request<{ restoring: string; mode: "sprite" | "local" }>(
       "POST",
       "/checkpoint/restore",
-      { checkpointId },
+      { checkpointId, jobId },
       30_000,
     );
 

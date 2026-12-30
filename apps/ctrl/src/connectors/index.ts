@@ -56,15 +56,6 @@ export class ConnectorGateway {
         endpoint: this.cfg.githubGatewayUrl || "https://api.github.com",
       },
       {
-        connector: "slack",
-        mode: this.cfg.slackGatewayUrl
-          ? "sprite_gateway"
-          : this.cfg.slackBotToken
-            ? "direct_token"
-            : "simulated",
-        endpoint: this.cfg.slackGatewayUrl || "https://slack.com/api",
-      },
-      {
         connector: "search",
         mode: this.cfg.searchGatewayUrl
           ? "sprite_gateway"
@@ -240,19 +231,6 @@ export class ConnectorGateway {
         }
         return { baseUrl: "", mode: "simulated", headers: {} };
 
-      case "slack":
-        if (this.cfg.slackGatewayUrl) {
-          return { baseUrl: this.cfg.slackGatewayUrl, mode: "sprite_gateway", headers: {} };
-        }
-        if (this.cfg.slackBotToken) {
-          return {
-            baseUrl: "https://slack.com/api",
-            mode: "direct_token",
-            headers: { Authorization: `Bearer ${this.cfg.slackBotToken}` },
-          };
-        }
-        return { baseUrl: "", mode: "simulated", headers: {} };
-
       case "search":
         if (this.cfg.searchGatewayUrl) {
           return { baseUrl: this.cfg.searchGatewayUrl, mode: "sprite_gateway", headers: {} };
@@ -288,15 +266,6 @@ export class ConnectorGateway {
           html_url: `https://github.com/nightshift-demo/app/pull/${id}`,
           state: "open",
         },
-        payload,
-      };
-    }
-    if (connector === "slack") {
-      return {
-        ok: true,
-        simulated: true,
-        channel: this.cfg.slackDefaultChannel,
-        ts: `${Math.floor(Date.now() / 1000)}.000100`,
         payload,
       };
     }

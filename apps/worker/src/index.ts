@@ -11,7 +11,8 @@ import {
 import { WorkspaceManager } from "./workspace.js";
 
 const PORT = Number(process.env.WORKER_PORT ?? process.env.PORT ?? 8081);
-const WORKER_KEY = process.env.NIGHTSHIFT_WORKER_KEY ?? "dev-worker-secret-change-me";
+const DEV_KEY = "dev-worker-secret-change-me";
+const WORKER_KEY = process.env.NIGHTSHIFT_WORKER_KEY ?? DEV_KEY;
 const WORKER_ROOT = path.resolve(process.env.WORKER_ROOT ?? "./.nightshift-work");
 const CHECKPOINTS_DIR = path.resolve(process.env.WORKER_CHECKPOINTS_DIR ?? "./.nightshift-checkpoints");
 
@@ -141,14 +142,20 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/checkpoint/create") {
-      const body = await readJsonBody<{ label?: string }>(req);
+      const body = await readJsonBody<{ label?: string; jobId?: string }>(req);
+      // Save the job folder first, so the Sprite checkpoint contains the copy too.
+      if (body.jobId) checkpoints.saveJob(workspaces.getJobDir(body.jobId));
       const result = checkpoints.create(body.label ?? "nightshift pre-task");
       return sendJson(res, 200, result);
     }
 
     if (req.method === "POST" && url.pathname === "/checkpoint/restore") {
-      const body = await readJsonBody<{ checkpointId: string }>(req);
+      const body = await readJsonBody<{ checkpointId: string; jobId?: string }>(req);
       if (!body.checkpointId) return sendJson(res, 400, { error: "checkpointId is required" });
+      if (body.jobId) {
+        checkpoints.restoreJob(workspaces.getJobDir(body.jobId));
+        return sendJson(res, 200, { restoring: body.checkpointId, mode: "local", scope: "job" });
+      }
       const result = checkpoints.restore(body.checkpointId);
       dirty = false;
       return sendJson(res, result.mode === "sprite" ? 202 : 200, result);
@@ -204,8 +211,13 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, "0.0.0.0", () => {
+const HOST = process.env.WORKER_HOST ?? (checkpoints.isSprite ? "0.0.0.0" : "127.0.0.1");
+if (checkpoints.isSprite && WORKER_KEY === DEV_KEY) {
+  throw new Error("Set NIGHTSHIFT_WORKER_KEY to a random value before you run the worker on a Sprite.");
+}
+
+server.listen(PORT, HOST, () => {
   console.log(
-    `[nightshift-worker] listening on :${PORT} (mode=${checkpoints.isSprite ? "sprite" : "local"}, root=${WORKER_ROOT})`,
+    `[nightshift-worker] listening on ${HOST}:${PORT} (mode=${checkpoints.isSprite ? "sprite" : "local"}, root=${WORKER_ROOT})`,
   );
 });

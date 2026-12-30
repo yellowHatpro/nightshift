@@ -21,9 +21,10 @@ const worker = new WorkerClient(config.workerUrl, config.workerKey);
 const planner = new DagPlanner(connectors);
 const executor = new TaskExecutor(db, worker, connectors);
 const verifier = new TaskVerifier(worker, connectors);
-const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker);
+const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker, config.maxParallel);
 const policy = new PolicyAndBriefingService(db, connectors);
 
+scheduler.recoverInterruptedJobs();
 scheduler.startCronLoop(60_000);
 
 const app = createApiApp({
@@ -36,9 +37,9 @@ const app = createApiApp({
   worker,
 });
 
-serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, (info) => {
+serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   console.log(
-    `[nightshift-ctrl] listening on http://0.0.0.0:${info.port} (onSprite=${isRunningOnSprite()}, worker=${config.workerUrl}, capabilities=${capabilities.list().length})`,
+    `[nightshift-ctrl] listening on http://${config.host}:${info.port} (onSprite=${isRunningOnSprite()}, worker=${config.workerUrl}, capabilities=${capabilities.list().length})`,
   );
 });
 

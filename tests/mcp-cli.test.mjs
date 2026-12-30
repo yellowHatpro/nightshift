@@ -87,7 +87,7 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
     await waitForHealth(ctrlUrl);
 
     // 1. MCP initialize & tools/list
-    const initRes = await sendRpc(mcp, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    const initRes = await sendRpc(mcp, { jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "test-agent" } } });
     assert.equal(initRes.result.serverInfo.name, "nightshift-mcp");
 
     const listRes = await sendRpc(mcp, { jsonrpc: "2.0", id: 2, method: "tools/list" });
@@ -118,8 +118,21 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
     const delegated = JSON.parse(delRes.result.content[0].text);
     assert.equal(delegated.dispatchedCount, 1);
 
-    // Wait briefly for job completion
-    await new Promise((r) => setTimeout(r, 900));
+    // The task waits on the board until the user starts the night
+    const readBoard = async () => (await fetch(`${ctrlUrl}/api/board`)).json();
+    const before = await readBoard();
+    assert.equal(before.ready, 1);
+    assert.equal(before.cards[0].source, "test-agent");
+
+    await sendRpc(mcp, {
+      jsonrpc: "2.0",
+      id: 31,
+      method: "tools/call",
+      params: { name: "nightshift_start_night", arguments: {} },
+    });
+    for (let i = 0; i < 300 && (await readBoard()).counts.done === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
 
     // 3. Query Morning Briefing via MCP
     const briefRes = await sendRpc(mcp, {
@@ -138,7 +151,7 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
       { env: { ...process.env, NIGHTSHIFT_URL: ctrlUrl } },
     );
     const boardJson = JSON.parse(boardOut);
-    assert.ok(boardJson.Completed.length >= 1);
+    assert.ok(boardJson.Done.length >= 1);
   } finally {
     mcp.kill("SIGTERM");
     ctrl.kill("SIGTERM");

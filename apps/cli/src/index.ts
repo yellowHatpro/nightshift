@@ -45,8 +45,9 @@ function printHelp(): void {
   console.log(`Nightshift CLI — Delegate overnight jobs from any terminal or coding agent
 
 Usage:
-  nightshift run "<objective>" [--title "..."] [--domain engineering|research|content] [--budget 1.5] [--approve-plan] [--simulate-rollback] [--wait]
+  nightshift run "<objective>" [--title "..."] [--domain engineering|research|content] [--budget 1.5] [--approve-plan] [--hold] [--simulate-rollback] [--wait]
   nightshift batch                   Queue the 3-workflow Nightshift demo batch
+  nightshift start                   Start all tasks that wait on the board
   nightshift board                   Show Kanban status board of all jobs
   nightshift status <job-id>         Inspect tasks, checkpoints, artifacts, and receipts for a job
   nightshift briefing                Print your consolidated Morning Briefing
@@ -58,7 +59,7 @@ Usage:
 
 Environment:
   NIGHTSHIFT_URL       Control plane URL (default: http://127.0.0.1:8080)
-  NIGHTSHIFT_PASSWORD  Optional bearer token when public demo mode is off`);
+  NIGHTSHIFT_PASSWORD  Password of your Nightshift (needed when it runs on a Sprite)`);
 }
 
 async function cmdRun(args: string[]): Promise<void> {
@@ -80,6 +81,8 @@ async function cmdRun(args: string[]): Promise<void> {
     objective,
     domainHint,
     simulateFailureOnce,
+    source: "CLI",
+    hold: Boolean(flags.hold),
     constraints: { maxBudgetUsd, maxDurationSec: 900, maxTasks: 6, approvalMode },
   });
 
@@ -112,25 +115,17 @@ async function cmdRun(args: string[]): Promise<void> {
 }
 
 async function cmdBoard(jsonOut: boolean): Promise<void> {
-  const { jobs } = await apiFetch<{
-    jobs: Array<{ id: string; title: string; status: string; spentUsd: number }>;
-  }>("GET", "/api/jobs");
-  const briefing = await apiFetch<{
-    pendingActions: Array<{ id: string; jobId: string; title: string }>;
-  }>("GET", "/api/briefing");
-
-  const pendingJobIds = new Set(briefing.pendingActions.map((a) => a.jobId));
+  const { cards } = await apiFetch<{
+    cards: Array<{ id: string; title: string; column: string; priority: string; note?: string }>;
+  }>("GET", "/api/board");
+  const inColumn = (key: string) => cards.filter((c) => c.column === key);
   const columns = {
-    "Queued / Planning": jobs.filter((j) => ["QUEUED", "PLANNING"].includes(j.status)),
-    "Running / Verifying": jobs.filter((j) => ["RUNNING", "VERIFYING"].includes(j.status)),
-    "Waiting for Decision": jobs.filter(
-      (j) =>
-        j.status === "AWAITING_PLAN_APPROVAL" ||
-        j.status === "NEEDS_ATTENTION" ||
-        (j.status === "COMPLETED" && pendingJobIds.has(j.id)),
-    ),
-    Completed: jobs.filter((j) => j.status === "COMPLETED" && !pendingJobIds.has(j.id)),
-    "Failed / Cancelled": jobs.filter((j) => ["FAILED", "CANCELLED"].includes(j.status)),
+    Tonight: inColumn("tonight"),
+    Working: inColumn("working"),
+    "Needs more time": inColumn("more_time"),
+    "Needs attention": inColumn("attention"),
+    "Needs you": inColumn("needs_you"),
+    Done: inColumn("done"),
   };
 
   if (jsonOut) {
@@ -145,7 +140,7 @@ async function cmdBoard(jsonOut: boolean): Promise<void> {
       console.log("  (empty)");
     } else {
       for (const j of items) {
-        console.log(`  - ${j.id}  ${j.title}  ($${j.spentUsd.toFixed(4)})`);
+        console.log(`  - ${j.id}  ${j.title}  (${j.priority})`);
       }
     }
     console.log("");
@@ -273,6 +268,9 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(res, null, 2));
         break;
       }
+      case "start":
+        console.log(JSON.stringify(await apiFetch("POST", "/api/night/start"), null, 2));
+        break;
       case "board":
         await cmdBoard(jsonOut);
         break;
