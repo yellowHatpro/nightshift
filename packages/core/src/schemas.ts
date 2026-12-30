@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ChangeSetSchema, REPOSITORY_NAME } from "./runner.js";
 
 export const RiskLevelSchema = z.enum([
   "READ_ONLY",
@@ -117,6 +118,13 @@ export const VerifierSpecSchema = z.discriminatedUnion("type", [
 ]);
 export type VerifierSpec = z.infer<typeof VerifierSpecSchema>;
 
+/** The Git repository that a job changes. The name must match a folder that a Local Runner offers. */
+export const JobRepositorySchema = z.object({
+  name: z.string().regex(REPOSITORY_NAME, "Use the folder name of the repository, not its path"),
+  startFrom: z.string().regex(/^nightshift\/job_[0-9a-f]{8}$/).optional(),
+});
+export type JobRepository = z.infer<typeof JobRepositorySchema>;
+
 export const JobConstraintsSchema = z.object({
   maxBudgetUsd: z.number().positive().max(50).default(1.5),
   maxDurationSec: z.number().int().positive().max(14400).default(900),
@@ -147,6 +155,7 @@ export const CreateJobInputSchema = z.object({
   priority: PrioritySchema.optional(),
   /** Name of the client that handed over the job, for example an agent. */
   source: z.string().max(40).optional(),
+  repository: JobRepositorySchema.optional(),
   /** When true, the job waits on the board until the user starts the night. */
   hold: z.boolean().optional(),
 });
@@ -176,6 +185,9 @@ export const JobSchema = z.object({
   source: z.string().optional(),
   choices: z.array(ChoiceSchema).default([]),
   queuedAt: z.string().optional(),
+  repository: JobRepositorySchema.optional(),
+  /** What the last run changed in the repository. */
+  changes: ChangeSetSchema.optional(),
   /**
    * The place that the user gave the job on the board. The order counts only in this column.
    * When `held` is true, the job stays in this column until the user moves it or continues it.

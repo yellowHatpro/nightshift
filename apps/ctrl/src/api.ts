@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { BOARD_COLUMNS, CreateJobInputSchema, PrioritySchema, type JobEvent } from "@nightshift/core";
+import { BOARD_COLUMNS, CreateJobInputSchema, PrioritySchema, RunResultSchema, RunnerPollSchema, jobBranch, type JobEvent } from "@nightshift/core";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { buildBoard } from "./board.js";
@@ -10,6 +10,7 @@ import type { NightshiftConfig } from "./config.js";
 import type { ConnectorGateway } from "./connectors/index.js";
 import type { NightshiftDB } from "./db.js";
 import type { PolicyAndBriefingService } from "./policy.js";
+import type { RunnerBroker } from "./runner-broker.js";
 import type { JobScheduler } from "./scheduler.js";
 import { isRunningOnSprite } from "./sprite-task.js";
 import type { WorkerClient } from "./worker-client.js";
@@ -22,6 +23,7 @@ export interface ApiDeps {
   scheduler: JobScheduler;
   policy: PolicyAndBriefingService;
   worker: WorkerClient;
+  broker: RunnerBroker;
 }
 
 const MIME: Record<string, string> = {
@@ -37,7 +39,7 @@ const MIME: Record<string, string> = {
 };
 
 export function createApiApp(deps: ApiDeps): Hono {
-  const { config, db, capabilities, connectors, scheduler, policy, worker } = deps;
+  const { config, db, capabilities, connectors, scheduler, policy, worker, broker } = deps;
   const app = new Hono();
 
   const sameSecret = (given: string, expected: string): boolean => {
@@ -111,11 +113,14 @@ export function createApiApp(deps: ApiDeps): Hono {
 
   app.get("/api/board", (c) => {
     const model = connectors.statusSummary().find((x) => x.connector === "openrouter");
+    const board = buildBoard(db, broker.repositories());
+    // Without a model, only the tasks in a repository do real work. The others write prepared sample content.
+    const sampleMode = model?.mode === "simulated";
     return c.json({
-      ...buildBoard(db),
+      ...board,
+      cards: board.cards.map((card) => ({ ...card, sample: sampleMode && !card.repository })),
+      repositories: broker.repositories(),
       maxParallel: config.maxParallel,
-      // Without a model, jobs write prepared sample content.
-      sampleMode: model?.mode === "simulated",
     });
   });
 
@@ -139,6 +144,20 @@ export function createApiApp(deps: ApiDeps): Hono {
       clearTimeout(pending);
     }),
   );
+
+  // The Local Runner calls out to these routes, so the user's computer opens no port.
+  app.post("/api/runner/poll", async (c) => {
+    const poll = RunnerPollSchema.safeParse(await c.req.json());
+    if (!poll.success) return c.json({ error: "Invalid runner message", details: poll.error.flatten() }, 400);
+    return c.json(broker.poll(poll.data));
+  });
+
+  app.post("/api/runner/runs/:id/result", async (c) => {
+    const result = RunResultSchema.safeParse(await c.req.json());
+    if (!result.success) return c.json({ error: "Invalid run result", details: result.error.flatten() }, 400);
+    if (!broker.finish(c.req.param("id"), result.data)) return c.json({ error: "This run is not active" }, 404);
+    return c.json({ ok: true });
+  });
 
   app.post("/api/night/start", (c) => {
     const started = scheduler.startNight();
@@ -231,6 +250,8 @@ export function createApiApp(deps: ApiDeps): Hono {
         domainHint: job.domainHint,
         priority: job.priority,
         source: job.source,
+        // Continue from the change that the user looks at, not from the original code.
+        repository: job.repository && { name: job.repository.name, startFrom: job.changes ? jobBranch(job.id) : undefined },
         hold: true,
       });
     }

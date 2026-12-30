@@ -43,6 +43,11 @@ const TOOLS = [
                 type: "string",
                 description: "Optional context such as repo path, branch, notes, or constraints.",
               },
+              repository: {
+                type: "string",
+                description:
+                  "Set this when the task changes code in a Git repository on the user's computer. Use the folder name only, for example my-app. The user must run `nightshift runner` in that folder. The result is a tested branch, and nothing is pushed.",
+              },
               domainHint: {
                 type: "string",
                 enum: ["engineering", "research", "content"],
@@ -174,6 +179,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
           title: String(j.title ?? "Nightshift Job"),
           objective: String(j.objective ?? ""),
           context: j.context ? String(j.context) : undefined,
+          repository: j.repository ? { name: String(j.repository) } : undefined,
           domainHint: j.domainHint ? String(j.domainHint) : undefined,
           simulateFailureOnce: Boolean(j.simulateFailureOnce),
           priority: j.priority,
@@ -189,12 +195,16 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         });
         created.push(res);
       }
+      const { repositories } = (await apiFetch("GET", "/api/board")) as { repositories: string[] };
+      const wanted = new Set(jobs.flatMap((j) => (j.repository ? [String(j.repository)] : [])));
+      const missing = [...wanted].filter((name) => !repositories.includes(name));
       return {
         dispatchedCount: created.length,
         nextStep:
-          args.startNow === true
+          (missing.length > 0 ? `No runner offers ${missing.join(", ")}. Tell the user to run "nightshift runner" in that folder. ` : "") +
+          (args.startNow === true
             ? "The tasks started."
-            : "Show this list to the user. When they agree, call nightshift_start_night.",
+            : "Show this list to the user. When they agree, call nightshift_start_night."),
         dashboardUrl: BASE_URL,
         jobs: created,
       };
@@ -207,10 +217,10 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       return apiFetch("GET", "/api/briefing");
 
     case "nightshift_board": {
-      const board = (await apiFetch("GET", "/api/board")) as { cards: Array<{ column: string }> };
+      const board = (await apiFetch("GET", "/api/board")) as { cards: Array<{ column: string }>; repositories: string[] };
       const columns: Record<string, unknown[]> = {};
       for (const card of board.cards) (columns[card.column] ??= []).push(card);
-      return { dashboardUrl: BASE_URL, columns };
+      return { dashboardUrl: BASE_URL, repositories: board.repositories, columns };
     }
 
     case "nightshift_job_status": {

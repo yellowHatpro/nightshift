@@ -3,7 +3,8 @@ import { api, type DrillResult, type Health, type Priority } from "../api";
 import { Logo } from "../logos";
 import { Modal, minutes, useAction } from "../ui";
 
-export function AddTask({ github: hasGitHub, onClose }: { github: boolean; onClose: () => void }) {
+export function AddTask(props: { github: boolean; repositories: string[]; onClose: () => void }) {
+  const { github: hasGitHub, repositories, onClose } = props;
   const task = useAction();
   const github = useAction();
   const [added, setAdded] = useState("");
@@ -17,6 +18,7 @@ export function AddTask({ github: hasGitHub, onClose }: { github: boolean; onClo
         objective: String(form.get("objective")),
         priority: form.get("priority") as Priority,
         timeLimitSec: Number(form.get("limit")),
+        repository: String(form.get("repository") ?? "") || undefined,
       }),
     );
     if (ok) onClose();
@@ -42,6 +44,18 @@ export function AddTask({ github: hasGitHub, onClose }: { github: boolean; onClo
           <textarea name="objective" required minLength={5} maxLength={8000} rows={5} />
           <small>Write how you know that the task is complete. No one can answer questions at night.</small>
         </label>
+        {repositories.length > 0 && (
+          <label>
+            Repository
+            <select name="repository" defaultValue={repositories.length === 1 ? repositories[0] : ""}>
+              <option value="">None</option>
+              {repositories.map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+            <small>Claude Code on your computer changes a copy of it. The result is a tested branch.</small>
+          </label>
+        )}
         <div className="row">
           <label>
             Priority
@@ -127,7 +141,7 @@ const CONNECTOR_MODE = {
   direct_token: "Local key",
 };
 
-export function SystemStatus({ health, onClose }: { health?: Health; onClose: () => void }) {
+export function SystemStatus({ health, repositories, onClose }: { health?: Health; repositories: string[]; onClose: () => void }) {
   const drill = useAction();
   const [result, setResult] = useState<DrillResult>();
   const checks = result && [
@@ -149,6 +163,8 @@ export function SystemStatus({ health, onClose }: { health?: Health; onClose: ()
           <dd className={health.worker.ok ? undefined : "bad"}>
             {!health.worker.ok ? "Offline" : health.worker.mode === "sprite" ? "Fly.io Sprite" : "This computer"}
           </dd>
+          <dt>Runner</dt>
+          <dd>{repositories.length > 0 ? repositories.join(", ") : "Not connected"}</dd>
           {health.connectors.map((c) => c.mode !== "simulated" && (
             <Fragment key={c.connector}>
               <dt>{CONNECTOR_NAME[c.connector] ?? c.connector}</dt>

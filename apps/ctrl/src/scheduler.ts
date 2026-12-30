@@ -15,6 +15,7 @@ import { listBoard } from "./board.js";
 import type { TaskExecutor } from "./agent-loop.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftDB } from "./db.js";
+import { REPOSITORY_PLAN, type RepositoryJobs } from "./repository-job.js";
 import type { DagPlanner } from "./planner.js";
 import { withSpriteKeepAwake } from "./sprite-task.js";
 import type { TaskVerifier } from "./verifier.js";
@@ -59,7 +60,10 @@ export class JobScheduler {
     private readonly verifier: TaskVerifier,
     private readonly worker: WorkerClient,
     private readonly maxParallel = 3,
-  ) {}
+    private readonly repositoryJobs?: RepositoryJobs,
+  ) {
+    repositoryJobs?.onReady(() => this.pump());
+  }
 
   startCronLoop(intervalMs = 60_000): void {
     if (this.cronTimer) return;
@@ -128,6 +132,7 @@ export class JobScheduler {
       simulateFailureOnce: Boolean(input.simulateFailureOnce),
       priority: input.priority ?? "normal",
       source: input.source,
+      repository: input.repository,
       choices: [],
       createdAt: now,
     };
@@ -174,7 +179,9 @@ export class JobScheduler {
   /** Starts waiting jobs while there is a free place. */
   private pump(): void {
     for (;;) {
-      const waiting = this.db.listJobsByStatus(["QUEUED"]).filter((j) => !this.activeJobs.has(j.id));
+      // A job that waits for a runner must not take a place from the other jobs.
+      const canStart = (j: Job) => !j.repository || Boolean(this.repositoryJobs?.canRun(j));
+      const waiting = this.db.listJobsByStatus(["QUEUED"]).filter((j) => !this.activeJobs.has(j.id) && canStart(j));
       const running = [...this.activeJobs].map((id) => this.db.getJob(id)).filter((j): j is Job => j !== null);
       const next = selectNextJob(waiting, running, this.maxParallel);
       if (!next) return;
@@ -241,7 +248,10 @@ export class JobScheduler {
     this.placeOnBoard(jobId, to, beforeId);
     this.pump();
     if (to === "working" && from !== to && this.db.getJob(jobId)?.status === "QUEUED" && !this.isStarting(jobId)) {
-      message = "All places are in use. This task starts when a place is free.";
+      message =
+        job.repository && !this.repositoryJobs?.canRun(job)
+          ? `This task starts when a runner offers ${job.repository.name}.`
+          : "All places are in use. This task starts when a place is free.";
     }
     return { message };
   }
@@ -250,10 +260,12 @@ export class JobScheduler {
     return this.activeJobs.has(jobId) && !this.stoppedJobs.has(jobId);
   }
 
-  /** Stops the current run. The step in progress ends first, and finished steps are kept. */
+  /** Stops the current run. A step on the worker ends first. Work on the runner stops now, and its changes are saved. */
   private stopRun(jobId: string): void {
-    if (this.activeJobs.has(jobId)) this.stoppedJobs.add(jobId);
-    else this.settle(this.db.getJob(jobId)!);
+    if (this.activeJobs.has(jobId)) {
+      this.stoppedJobs.add(jobId);
+      this.repositoryJobs?.stop(jobId);
+    } else this.settle(this.db.getJob(jobId)!);
   }
 
   /** Lets a job wait for the night, or start at the next free place. */
@@ -292,7 +304,7 @@ export class JobScheduler {
     for (const a of this.db.listStagedActions(job.id)) {
       if (a.status === "PENDING_APPROVAL") this.db.updateStagedAction(a.id, "REJECTED", "The job runs again");
     }
-    this.db.updateJob(job.id, { choices: [], summary: undefined, spentUsd: 0, startedAt: undefined });
+    this.db.updateJob(job.id, { choices: [], changes: undefined, summary: undefined, spentUsd: 0, startedAt: undefined });
   }
 
   /** Keeps a job in a column where work does not run. Work in progress stops. */
@@ -375,7 +387,7 @@ export class JobScheduler {
   cancelJob(jobId: string): Job | null {
     const job = this.db.getJob(jobId);
     if (!job) return null;
-    if (this.activeJobs.has(jobId)) this.stoppedJobs.add(jobId);
+    if (this.activeJobs.has(jobId)) this.stopRun(jobId);
     this.db.updateJob(jobId, {
       status: "CANCELLED",
       completedAt: new Date().toISOString(),
@@ -437,7 +449,9 @@ export class JobScheduler {
           message: `Planning bounded DAG using ${this.capabilities.list().length} capabilities and ${memories.length} shared memory record(s)...`,
         });
 
-        const { plan, mode, costUsd } = await this.planner.planJob(job, this.capabilities.list(), memories);
+        const { plan, mode, costUsd } = job.repository
+          ? { plan: REPOSITORY_PLAN, mode: "fixed", costUsd: 0 }
+          : await this.planner.planJob(job, this.capabilities.list(), memories);
         // Do not save this plan. A later run must plan again, so that the user can still approve the plan.
         if (this.stoppedJobs.has(jobId)) return this.db.getJob(jobId)!;
         const keyToId = new Map<string, string>();
@@ -509,6 +523,10 @@ export class JobScheduler {
   }
 
   private async executePlannedDag(jobId: string): Promise<Job> {
+    if (this.db.getJob(jobId)?.repository) {
+      if (!this.repositoryJobs) throw new Error("This Nightshift cannot run repository tasks");
+      return this.repositoryJobs.run(jobId, () => this.stoppedJobs.has(jobId));
+    }
     this.db.updateJob(jobId, {
       status: "RUNNING",
       startedAt: this.db.getJob(jobId)?.startedAt ?? new Date().toISOString(),

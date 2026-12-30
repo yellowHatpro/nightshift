@@ -43,6 +43,7 @@ time { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums
 pre { font-family: var(--mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .muted { color: var(--text-3); }
 .error, .bad { color: var(--red); }
+.good { color: var(--green); }
 .cap { text-transform: capitalize; }
 .push { margin-left: auto; }
 .empty { margin: auto; padding: 24px; color: var(--text-3); }
@@ -184,6 +185,8 @@ textarea { resize: vertical; }
 .card-open:focus-visible { outline: none; }
 .card-open:focus-visible::after { outline: 2px solid var(--focus); }
 .card-note { color: var(--text-2); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.card-change { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; color: var(--text-2); overflow-wrap: anywhere; }
+.count-lines { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .card-note.bad { color: var(--red); }
 .card-now { display: flex; align-items: center; gap: 8px; }
 .card-about > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -280,6 +283,12 @@ summary::-webkit-details-marker { display: none; }
 .check summary:hover { color: var(--text); }
 .check .sign { width: 6px; height: 6px; }
 .task pre { max-height: 360px; margin: 5px 0 8px; padding: 10px 12px; border-radius: 8px; background: rgba(0, 0, 0, 0.22); color: var(--text-2); overflow: auto; }
+.task .diff { padding: 10px 0; white-space: pre; }
+.diff span { display: block; width: max-content; min-width: 100%; padding: 0 12px; }
+.diff .good { background: rgba(152, 196, 154, 0.1); }
+.diff .bad { background: rgba(238, 141, 146, 0.1); }
+.diff .place { color: var(--text-3); }
+.facts .branch { overflow-wrap: anywhere; user-select: text; }
 .log { display: grid; gap: 3px; padding: 4px 0 4px 20px; color: var(--text-2); overflow-wrap: anywhere; user-select: text; }
 .log time { margin-right: 6px; }
 .facts { align-content: start; display: grid; grid-template-columns: 76px minmax(0, 1fr); padding: 14px 16px; border-left: 1px solid var(--line); overflow-y: auto; }

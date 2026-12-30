@@ -172,6 +172,8 @@ export class NightshiftDB {
       choices_json: "TEXT NOT NULL DEFAULT '[]'",
       queued_at: "TEXT",
       place_json: "TEXT",
+      repository_json: "TEXT",
+      changes_json: "TEXT",
     };
     for (const [name, type] of Object.entries(columns)) {
       if (!existing.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
@@ -191,8 +193,8 @@ export class NightshiftDB {
           id, title, objective, context, domain_hint, constraints_json,
           allowed_connectors_json, expected_deliverables_json, acceptance_criteria_json,
           trigger_json, status, spent_usd, summary, error, simulate_failure_once,
-          created_at, started_at, completed_at, priority, source, choices_json, queued_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          created_at, started_at, completed_at, priority, source, choices_json, queued_at, repository_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.id,
@@ -217,6 +219,7 @@ export class NightshiftDB {
         job.source ?? null,
         JSON.stringify(job.choices),
         job.queuedAt ?? null,
+        job.repository ? JSON.stringify(job.repository) : null,
       );
   }
 
@@ -229,7 +232,8 @@ export class NightshiftDB {
       .prepare(
         `UPDATE jobs SET
           status = ?, spent_usd = ?, summary = ?, error = ?,
-          started_at = ?, completed_at = ?, priority = ?, choices_json = ?, queued_at = ?, place_json = ?
+          started_at = ?, completed_at = ?, priority = ?, choices_json = ?, queued_at = ?, place_json = ?,
+          changes_json = ?
         WHERE id = ?`,
       )
       .run(
@@ -243,6 +247,7 @@ export class NightshiftDB {
         JSON.stringify(merged.choices),
         merged.queuedAt ?? null,
         merged.place ? JSON.stringify(merged.place) : null,
+        merged.changes ? JSON.stringify(merged.changes) : null,
         id,
       );
   }
@@ -289,6 +294,8 @@ export class NightshiftDB {
       choices: JSON.parse(String(row.choices_json ?? "[]")),
       queuedAt: row.queued_at ? String(row.queued_at) : undefined,
       place: row.place_json ? JSON.parse(String(row.place_json)) : undefined,
+      repository: row.repository_json ? JSON.parse(String(row.repository_json)) : undefined,
+      changes: row.changes_json ? JSON.parse(String(row.changes_json)) : undefined,
       createdAt: String(row.created_at),
       startedAt: row.started_at ? String(row.started_at) : undefined,
       completedAt: row.completed_at ? String(row.completed_at) : undefined,
@@ -406,7 +413,7 @@ export class NightshiftDB {
   insertArtifact(a: Artifact): void {
     this.db
       .prepare(
-        `INSERT INTO artifacts (id, job_id, task_id, kind, name, path_or_uri, content_preview, summary, created_at)
+        `INSERT OR REPLACE INTO artifacts (id, job_id, task_id, kind, name, path_or_uri, content_preview, summary, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(

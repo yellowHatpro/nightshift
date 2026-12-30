@@ -265,11 +265,8 @@ export function App() {
                     </button>
                   ))}
                 </div>
-                <span className="pane-about push" title="No model is connected, so tasks write prepared results.">
-                  {board?.sampleMode && "Sample results"}
-                </span>
                 {sources.length > 1 && (
-                  <select className="quiet" aria-label="Agent" value={source} onChange={(e) => setSource(e.target.value)}>
+                  <select className="quiet push" aria-label="Agent" value={source} onChange={(e) => setSource(e.target.value)}>
                     <option value="">All agents</option>
                     {sources.map((s) => (
                       <option key={s}>{s}</option>
@@ -295,8 +292,8 @@ export function App() {
         </p>
       )}
       {dialog === "palette" && <Palette commands={commands()} onClose={() => setDialog(null)} />}
-      {dialog === "add" && <AddTask github={Boolean(health?.connectors.some((c) => c.connector === "github" && c.mode !== "simulated"))} onClose={() => setDialog(null)} />}
-      {dialog === "status" && <SystemStatus health={health} onClose={() => setDialog(null)} />}
+      {dialog === "add" && <AddTask repositories={board?.repositories ?? []} github={Boolean(health?.connectors.some((c) => c.connector === "github" && c.mode !== "simulated"))} onClose={() => setDialog(null)} />}
+      {dialog === "status" && <SystemStatus health={health} repositories={board?.repositories ?? []} onClose={() => setDialog(null)} />}
       {password && <PasswordDialog wasWrong={password.wasWrong} onSubmit={password.done} onClose={password.stop} />}
     </div>
   );

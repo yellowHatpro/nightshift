@@ -3,6 +3,7 @@ import {
   compareWaiting,
   isEasyToUndo,
   type BoardColumn,
+  type ChangeSet,
   type Choice,
   type Job,
   type Priority,
@@ -19,6 +20,8 @@ export interface BoardCard {
   priority: Priority;
   source: string;
   domain?: string;
+  repository?: string;
+  changes?: ChangeSet;
   steps: {
     done: number;
     total: number;
@@ -38,7 +41,7 @@ export interface BoardCard {
   simulatedAction: boolean;
 }
 
-function noteFor(job: Job, open: StagedAction[], taskError?: string): string | undefined {
+function noteFor(job: Job, open: StagedAction[], repositories: string[], taskError?: string): string | undefined {
   // The checks did not pass, so say that this is the decision of the user.
   if (job.place?.held && job.place.column === "done" && job.status !== "COMPLETED") return "Marked done by you.";
   switch (job.status) {
@@ -50,7 +53,12 @@ function noteFor(job: Job, open: StagedAction[], taskError?: string): string | u
     case "NEEDS_ATTENTION":
     case "FAILED":
       return job.error ?? taskError ?? job.summary;
+    case "READY":
     case "QUEUED":
+      if (job.repository && !repositories.includes(job.repository.name)) {
+        return `Waits for a runner. In ${job.repository.name}, run: nightshift runner`;
+      }
+      if (job.status === "READY") return undefined;
       return job.place?.column === "working" ? "Starts when a place is free." : undefined;
     default:
       return undefined;
@@ -75,7 +83,11 @@ export function listBoard(db: NightshiftDB): Array<{ job: Job; actions: StagedAc
   return [...waiting, ...rows.filter((r) => r.column !== "tonight").sort((a, b) => order(a) - order(b))];
 }
 
-export function buildBoard(db: NightshiftDB): { cards: BoardCard[]; counts: Record<BoardColumn, number>; ready: number } {
+/** `repositories` are the names that the connected runners offer. */
+export function buildBoard(
+  db: NightshiftDB,
+  repositories: string[] = [],
+): { cards: BoardCard[]; counts: Record<BoardColumn, number>; ready: number } {
   const counts: Record<BoardColumn, number> = {
     tonight: 0,
     working: 0,
@@ -91,6 +103,8 @@ export function buildBoard(db: NightshiftDB): { cards: BoardCard[]; counts: Reco
 
     const tasks = db.listTasksForJob(job.id);
     const open = actions.filter((a) => a.status === "PENDING_APPROVAL");
+    // While a step runs, its summary says what the agent does now.
+    const running = tasks.find((t) => t.status === "RUNNING" || t.status === "VERIFYING");
 
     // Count the last verification of each step only. An earlier failed attempt was replaced.
     const lastByTask = new Map(db.listVerificationsForJob(job.id).map((v) => [v.taskId, v]));
@@ -104,10 +118,12 @@ export function buildBoard(db: NightshiftDB): { cards: BoardCard[]; counts: Reco
       priority: job.priority,
       source: job.source ?? job.trigger.webhookSource ?? (job.trigger.type === "cron" ? "Schedule" : "Nightshift"),
       domain: job.domainHint,
+      repository: job.repository?.name,
+      changes: job.changes,
       steps: {
         done: tasks.filter((t) => t.status === "SUCCEEDED").length,
         total: tasks.length,
-        current: tasks.find((t) => t.status === "RUNNING" || t.status === "VERIFYING")?.title,
+        current: running && (running.outputSummary ?? running.title),
         items: tasks.map(({ title, status, attempts, startedAt, completedAt }) => ({
           title,
           status,
@@ -121,7 +137,7 @@ export function buildBoard(db: NightshiftDB): { cards: BoardCard[]; counts: Reco
       queuedAt: job.queuedAt,
       startedAt: job.startedAt,
       completedAt: job.completedAt,
-      note: noteFor(job, open, tasks.find((t) => t.status === "FAILED")?.error),
+      note: noteFor(job, open, repositories, tasks.find((t) => t.status === "FAILED")?.error),
       choices: job.choices,
       actions: open.map((a) => ({
         id: a.id,

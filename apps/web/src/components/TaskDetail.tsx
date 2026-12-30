@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api, type BoardCard, type JobDetail } from "../api";
 import { duration, minutes, shortReason, Sign, SourceMark, Status, useAction, workedMs } from "../ui";
 import { CardActions } from "./Card";
+import { Diff } from "./Diff";
 
 const STEP: Record<string, { label: string; sign: "tonight" | "working" | "done" | "failed" }> = {
   PENDING: { label: "Waiting", sign: "tonight" },
@@ -28,6 +29,9 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
   // Show the last check result of each step. An earlier failed attempt was replaced.
   const reports = new Map(detail?.verifications.map((v) => [v.taskId, v]));
   const reviewed = card.choices.filter((c) => c.review !== "open");
+  const { changes } = detail?.job ?? {};
+  const diff = detail?.artifacts.find((a) => a.kind === "code_diff" && a.pathOrUri === changes?.branch);
+  const files = detail?.artifacts.filter((a) => a !== diff) ?? [];
   const error = load.error || stop.error;
 
   return (
@@ -53,6 +57,13 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
           <p className="prose">{detail?.job.objective ?? "Loading the task…"}</p>
           {detail && (detail.job.error || detail.job.summary) && (
             <p className={`prose ${detail.job.error ? "bad" : "muted"}`}>{detail.job.error ? shortReason(detail.job.error) : detail.job.summary}</p>
+          )}
+
+          {changes && changes.files.length > 0 && (
+            <section>
+              <h2>Changes</h2>
+              <Diff changes={changes} diff={diff?.contentPreview ?? ""} />
+            </section>
           )}
 
           {detail && detail.tasks.length > 0 && (
@@ -96,10 +107,10 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
             </section>
           )}
 
-          {detail && detail.artifacts.length > 0 && (
+          {files.length > 0 && (
             <section>
               <h2>Files</h2>
-              {detail.artifacts.map((a) => (
+              {files.map((a) => (
                 <details key={a.id} className="line">
                   <summary>
                     <ChevronRight size={12} className="chevron" />
@@ -155,6 +166,18 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
           <dd>
             <Status card={card} />
           </dd>
+          {card.repository && (
+            <>
+              <dt>Repository</dt>
+              <dd>{card.repository}</dd>
+            </>
+          )}
+          {card.changes && (
+            <>
+              <dt>Branch</dt>
+              <dd className="branch">{card.changes.branch}</dd>
+            </>
+          )}
           <dt>Priority</dt>
           <dd className="cap">{card.priority}</dd>
           <dt>Type</dt>
@@ -171,7 +194,7 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
           </dd>
           <dt>Checks</dt>
           <dd>
-            {card.checks.passed} of {card.checks.total} passed
+            {card.checks.total > 0 ? `${card.checks.passed} of ${card.checks.total} passed` : "None yet"}
           </dd>
         </dl>
       </div>

@@ -13,10 +13,11 @@ Use this skill whenever the user wants to hand off work asynchronously instead o
    - If the user asks for multiple unrelated things (e.g., *"fix the retry bug, research sandbox competitors, and draft a launch thread"*), split them into separate Jobs so each gets its own bounded DAG, budget, and verification receipts.
    - Include relevant local context (current repo, branch, notes, or constraints) in each Job's `context`.
 2. **Prepare before the user sleeps.** Ask all questions together: missing details, permissions, and actions that are not easy to undo. No one can answer at night.
-3. **Add the tasks to the board.** Call `nightshift_delegate_jobs` with `{ jobs: [...] }`. Set a `priority` and a `timeLimitMinutes` for each task.
-   - **CLI fallback:** `node apps/cli/dist/index.js run "<objective>" --title "<title>" --hold`
-4. **Show the list and the board URL** (`$NIGHTSHIFT_URL`, default `http://127.0.0.1:8080`). Ask the user to agree.
-5. **Start the night.** After the user agrees, call `nightshift_start_night`. Then tell the user that they can go to sleep.
+3. **For a code change, use the repository.** Set `repository` to the folder name of the Git repository (not the path). The user must run `nightshift runner` in that folder. If the reply says that no runner offers it, tell the user before they sleep. Uncommitted work is not in the copy, so ask the user to commit first.
+4. **Add the tasks to the board.** Call `nightshift_delegate_jobs` with `{ jobs: [...] }`. Set a `priority` and a `timeLimitMinutes` for each task.
+   - **CLI fallback:** `node apps/cli/dist/index.js run "<objective>" --title "<title>" --repo <folder-name> --hold`
+5. **Show the list and the board URL** (`$NIGHTSHIFT_URL`, default `http://127.0.0.1:8080`). Ask the user to agree.
+6. **Start the night.** After the user agrees, call `nightshift_start_night`. Then tell the user that they can go to sleep.
 
 Tell the user what to expect. Do not promise that every task will be completed:
 - If a choice is easy to undo, Nightshift takes the safest option and puts the task in **Needs attention**.
@@ -29,6 +30,6 @@ When the user returns and asks *"What did Nightshift finish?"*, *"Show my mornin
 1. Call `nightshift_morning_briefing` (or `nightshift briefing --json`).
 2. Present a crisp executive summary grouped into:
    - **Waiting for your decision** (exact `actionId`, connector, endpoint, and preview — offer to approve/reject immediately on their reply)
-   - **Completed with receipts** (deterministic checks passed, critic score, artifacts)
+   - **Completed with receipts** (for a code change: the branch in `job.changes.branch`, changed files, and test result; deterministic checks passed, critic score, artifacts)
    - **Needs attention / failures** (exact failure & checkpoint rollback status)
 3. When the user replies *"Approve the Draft PR"* or *"Reject the Draft PR"*, call `nightshift_decide_action` (`approve` or `reject`) and report the execution result.

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import process from "node:process";
+import { startRunner } from "./runner.js";
 
 const BASE_URL = (process.env.NIGHTSHIFT_URL ?? "http://127.0.0.1:8080").replace(/\/$/, "");
 const AUTH_TOKEN = process.env.NIGHTSHIFT_PASSWORD ?? "";
@@ -45,7 +46,8 @@ function printHelp(): void {
   console.log(`Nightshift CLI — Delegate overnight jobs from any terminal or coding agent
 
 Usage:
-  nightshift run "<objective>" [--title "..."] [--domain engineering|research|content] [--budget 1.5] [--approve-plan] [--hold] [--simulate-rollback] [--wait]
+  nightshift run "<objective>" [--title "..."] [--repo <name>] [--domain engineering|research|content] [--budget 1.5] [--approve-plan] [--hold] [--simulate-rollback] [--wait]
+  nightshift runner [--repo <folder>]  Let Nightshift change code in your repositories. See: nightshift runner --help
   nightshift batch                   Queue the 3-workflow Nightshift demo batch
   nightshift start                   Start all tasks that wait on the board
   nightshift board                   Show Kanban status board of all jobs
@@ -82,6 +84,7 @@ async function cmdRun(args: string[]): Promise<void> {
     domainHint,
     simulateFailureOnce,
     source: "CLI",
+    repository: typeof flags.repo === "string" ? { name: flags.repo } : undefined,
     hold: Boolean(flags.hold),
     constraints: { maxBudgetUsd, maxDurationSec: 900, maxTasks: 6, approvalMode },
   });
@@ -158,7 +161,7 @@ async function cmdBriefing(jsonOut: boolean): Promise<void> {
     };
     pendingActions: Array<{ id: string; title: string; connector: string; method: string; endpoint: string }>;
     completedBriefs: Array<{
-      job: { id: string; title: string; summary?: string };
+      job: { id: string; title: string; summary?: string; changes?: { branch: string } };
       artifacts: Array<{ name: string; pathOrUri: string }>;
     }>;
   }>("GET", "/api/briefing");
@@ -188,6 +191,7 @@ async function cmdBriefing(jsonOut: boolean): Promise<void> {
     for (const item of b.completedBriefs) {
       console.log(`  ✓ ${item.job.title} (${item.job.id})`);
       if (item.job.summary) console.log(`    ${item.job.summary}`);
+      if (item.job.changes) console.log(`    Branch: ${item.job.changes.branch}`);
       if (item.artifacts.length > 0) {
         console.log(`    Artifacts: ${item.artifacts.map((x) => x.pathOrUri).join(", ")}`);
       }
@@ -268,6 +272,9 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(res, null, 2));
         break;
       }
+      case "runner":
+        await startRunner(rest, apiFetch);
+        break;
       case "start":
         console.log(JSON.stringify(await apiFetch("POST", "/api/night/start"), null, 2));
         break;

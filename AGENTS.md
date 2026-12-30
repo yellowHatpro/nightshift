@@ -40,7 +40,14 @@ Nightshift enforces a strict security boundary across two Fly.io Sprites (plus l
                                               └─────────────────────────────────┘
 ```
 
-The diagram shows the code as it is today. Section 6 adds a third zone, the **Local Runner** on the user's computer. It does not weaken this boundary: agent logins stay on the user's computer and never reach either Sprite.
+The diagram shows the two Sprites. A third zone, the **Local Runner** on the user's computer (`nightshift runner`, section 6), changes code in real repositories. It does not weaken this boundary: agent logins stay on the user's computer and never reach either Sprite.
+
+**Rules of the Local Runner:**
+- It opens only outward connections (`POST /api/runner/poll` and `/api/runner/runs/:id/result`), with the Nightshift password.
+- The control service sends the **name** of a repository and the task text. It never sends a folder or a command. The user gives those when they start the runner.
+- Work happens in a separate Git worktree, on the branch `nightshift/<job>`. The runner never changes the user's folder and never pushes.
+- The agent runs with its own sandbox, no hooks, no MCP servers, and no unrelated secrets. The runner, not the agent, runs the tests and makes the commit.
+- Do not send login errors or home-folder names to the board, because other people can see it.
 
 ### Verified Fly.io Sprites Platform Constraints
 1. **Connector grants are Sprite-wide, not per-process** (and `/.sprite/api.sock` is world-writable). Untrusted code execution **must** stay on `nightshift-worker` with zero connector grants.
@@ -57,7 +64,7 @@ The diagram shows the code as it is today. Section 6 adds a third zone, the **Lo
 | `apps/worker/` | `@nightshift/worker` — Untrusted execution & checkpoint HTTP daemon | **Zero external npm dependencies** (Node 22+ stdlib only) |
 | `apps/ctrl/` | `@nightshift/ctrl` — Control plane API, SQLite WAL+FTS5 DB, Planner, Scheduler, Multi-Runtime Executor, Verifier, Policy/Briefing, Connectors | Uses built-in `node:sqlite` (zero native C++ addons) |
 | `apps/mcp/` | `@nightshift/mcp` — Stdio JSON-RPC 2.0 MCP server for Claude Code, Codex, and Antigravity | **Zero external npm dependencies** |
-| `apps/cli/` | `@nightshift/cli` — `nightshift` terminal CLI (`run`, `start`, `board`, `briefing`, `status`, `approve`, `reject`, `drill`, `setup-mcp`) | **Zero external npm dependencies** |
+| `apps/cli/` | `@nightshift/cli` — `nightshift` terminal CLI (`runner`, `run`, `start`, `board`, `briefing`, `status`, `approve`, `reject`, `drill`, `setup-mcp`) | **Zero external npm dependencies**. `runner.ts` is the Local Runner, `workspace.ts` makes the copy, and `claude.ts` is the first agent adapter |
 | `apps/web/` | `@nightshift/web` — React + Vite board: sidebar, six-column board with drag and drop (every card can go to every column, see `moveJob` in `apps/ctrl/src/scheduler.ts`), list and timeline views, files, memory, a task detail view, and an add-task dialog | Built to `apps/web/dist` and served by `apps/ctrl` |
 | `capabilities/` | Declarative JSON Capability Packs (`software-engineer`, `web-researcher`, `technical-analyst`, `content-writer`) | New domains live here, not in hardcoded orchestrator branches |
 | `skills/nightshift/` | Portable `SKILL.md` for natural-language delegation from Claude Code / Codex / AGY | Mirrors MCP tool semantics |
@@ -120,7 +127,7 @@ bash scripts/dev-local.sh   # Run Worker (:8081) + Control Plane & Web UI (:8080
 
 ## 6. Target Architecture
 
-> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, and parallel tasks. Not built: the Local Runner, agent adapters, quota, handoff, separate repository copies, and time extensions. Today the code runs CLI agents only through the worker's `/run-cli` route and tracks dollars instead of quota.
+> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, and the Claude Code adapter. Not built: other adapters, verification of repository tasks on the worker Sprite, draft PRs from a tested branch, quota, handoff, and time extensions. The code tracks dollars instead of quota.
 
 ### 6.1 Three zones
 
@@ -222,8 +229,8 @@ No task may block the others (no starvation):
 | D1 | Ask the user for an allowance for each agent, and track the short window and the weekly limit | Decided |
 | D2 | Support any mix of agents; do not assume a fixed set | Decided |
 | D3 | Keeping the computer awake is the user's responsibility and out of scope for the hackathon | Decided |
-| D4 | Agents run on the user's computer; Sprites do control and verification | Proposed |
-| D5 | One adapter for each agent, starting with Claude Code, Codex, and Antigravity | Proposed |
+| D4 | Agents run on the user's computer; Sprites do control and verification | Built (agents and control); Proposed (verification on the worker) |
+| D5 | One adapter for each agent, starting with Claude Code, Codex, and Antigravity | Built (Claude Code); Proposed (others) |
 | D6 | Focus the first version on one job: fix a repository issue and stage a tested draft PR | Proposed |
 | D7 | Remove the Slack connector; the UI shows only connections that work | Done |
 | D8 | Public view is read-only; every write needs the password | Proposed |
@@ -231,12 +238,12 @@ No task may block the others (no starvation):
 | D10 | The user starts Nightshift from a connected agent; the Kanban board is the main screen | Decided |
 | D11 | Easy to undo: take the safest option and use **Needs attention**. Not easy to undo: stop first and use **Needs you** | Decided |
 | D12 | Nightshift selects tasks by priority, and a slow task must not block the others | Decided |
+| D13 | The Local Runner uses the Nightshift password. The user selects the repositories and the commands on their own computer | Built |
 
 **Open questions**
 - Can each agent run unattended, what usage data does it give, and how does it report a limit?
 - Which time limits, extension length, and number of parallel tasks work well in practice?
 - Do the terms of each plan permit unattended use?
-- How does the Local Runner authenticate to the control Sprite?
 - How do dependencies reach the worker, which has no internet access?
 
 ---
@@ -257,7 +264,11 @@ Remove an item when its fix and regression test land.
 - The time limit is checked only between steps, so one long step can pass it.
 
 **Function**
-- Without an LLM key, jobs write prepared sample content. Engineering jobs always "fix" the same sample `src/retry.mjs`.
+- The tests of a repository task run on the user's computer, outside the sandbox of the agent. They must also run on the worker Sprite.
+- The runner is tested with a stand-in for Claude Code. A full run with the real agent is not confirmed yet.
+- A repository task ends with a tested branch. It does not prepare a draft PR yet.
+- A connected runner polls every few seconds, so it keeps the control Sprite awake.
+- Without an LLM key, jobs without a repository write prepared sample content. Those engineering jobs always "fix" the same sample `src/retry.mjs`.
 - Simulated connector calls are recorded as `APPROVED_EXECUTED`. The board shows them as simulated.
 - Fixed workflows live in `planner.ts` and `agent-loop.ts`, which conflicts with rule 4.1.
 - CLI runs record a fixed cost of $0.04 instead of real usage.

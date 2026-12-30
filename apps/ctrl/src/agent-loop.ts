@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type {
   Artifact,
   Capability,
+  Choice,
   Job,
   MemoryRecord,
   StagedAction,
@@ -31,6 +32,18 @@ export interface TaskExecutionResult {
   memoriesCreated: MemoryRecord[];
 }
 
+/** A choice that the agent made without the user, so the user can review it later. */
+export function makeChoice(question: unknown, chosen: unknown, alternatives: unknown): Choice {
+  return {
+    id: `choice_${crypto.randomBytes(4).toString("hex")}`,
+    question: String(question ?? "").slice(0, 500),
+    chosen: String(chosen ?? "").slice(0, 500),
+    alternatives: Array.isArray(alternatives) ? alternatives.slice(0, 5).map((a) => String(a).slice(0, 300)) : [],
+    review: "open",
+    createdAt: new Date().toISOString(),
+  };
+}
+
 /**
  * Multi-runtime Task Executor.
  * Supports:
@@ -45,21 +58,8 @@ export class TaskExecutor {
     private readonly connectors: ConnectorGateway,
   ) {}
 
-  /** Saves a choice that the agent made without the user, so the user can review it later. */
   private recordChoice(jobId: string, question: unknown, chosen: unknown, alternatives: unknown): void {
-    this.db.updateJob(jobId, {
-      choices: [
-        ...this.db.getJob(jobId)!.choices,
-        {
-          id: `choice_${crypto.randomBytes(4).toString("hex")}`,
-          question: String(question ?? "").slice(0, 500),
-          chosen: String(chosen ?? "").slice(0, 500),
-          alternatives: Array.isArray(alternatives) ? alternatives.slice(0, 5).map((a) => String(a).slice(0, 300)) : [],
-          review: "open",
-          createdAt: new Date().toISOString(),
-        },
-      ],
-    });
+    this.db.updateJob(jobId, { choices: [...this.db.getJob(jobId)!.choices, makeChoice(question, chosen, alternatives)] });
   }
 
   async execute(ctx: TaskExecutionContext): Promise<TaskExecutionResult> {

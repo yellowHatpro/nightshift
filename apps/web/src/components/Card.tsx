@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useState, type ComponentProps, type FormEvent } from "react";
 import { api, type BoardCard, type Choice, type Priority } from "../api";
+import { LineCount } from "./Diff";
 import { duration, isFailed, minutes, shortReason, startsNext, SourceMark, Spinner, useAction, workedMs } from "../ui";
 
 const PRIORITY_LABEL: Record<Priority, string> = { high: "High priority", normal: "Normal priority", low: "Low priority" };
@@ -29,7 +30,8 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
   const about = [
     card.priority !== "normal" && ["tonight", "working"].includes(card.column) && PRIORITY_LABEL[card.priority],
     card.steps.total > 0 && `${card.steps.done}/${card.steps.total} steps`,
-    card.source,
+    card.sample && card.steps.done > 0 && "Sample result",
+    card.repository ?? card.source,
   ].filter(Boolean);
   return (
     <article className="card">
@@ -47,6 +49,15 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
       {failed && card.note && <p className="card-note bad">{shortReason(card.note)}</p>}
       {!failed && card.note && card.status !== "COMPLETED" && <p className="card-note">{shortReason(card.note)}</p>}
       {card.simulatedAction && <p className="card-note">Simulated. Nothing was sent.</p>}
+      {card.changes && card.changes.files.length > 0 && !working && (
+        <p className="card-change">
+          <span>
+            {card.changes.files.length === 1 ? card.changes.files[0]!.path : `${card.changes.files.length} files`} <LineCount files={card.changes.files} />
+          </span>
+          {card.checks.total > 0 &&
+            (card.checks.passed === card.checks.total ? <span className="good">Tests passed</span> : <span className="bad">Tests failed</span>)}
+        </p>
+      )}
       <CardActions card={card} />
       <p className="card-about">
         <span>{about.join(" · ")}</span>

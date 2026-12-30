@@ -1,6 +1,7 @@
 import type {
   Artifact,
   BoardColumn,
+  ChangeSet,
   Choice,
   Job,
   JobEvent,
@@ -11,7 +12,7 @@ import type {
   VerificationReport,
 } from "@nightshift/core";
 
-export type { Artifact, BoardColumn, Choice, MemoryRecord, Priority, StagedAction };
+export type { Artifact, BoardColumn, ChangeSet, Choice, MemoryRecord, Priority, StagedAction };
 
 export interface BoardCard {
   id: string;
@@ -21,6 +22,10 @@ export interface BoardCard {
   priority: Priority;
   source: string;
   domain?: string;
+  repository?: string;
+  changes?: ChangeSet;
+  /** The task writes prepared content, because no model is connected. */
+  sample: boolean;
   steps: {
     done: number;
     total: number;
@@ -43,7 +48,8 @@ export interface Board {
   counts: Record<BoardColumn, number>;
   ready: number;
   maxParallel: number;
-  sampleMode: boolean;
+  /** The repositories that the connected runners offer. */
+  repositories: string[];
 }
 
 export interface JobDetail {
@@ -115,6 +121,7 @@ export interface NewTask {
   objective: string;
   priority: Priority;
   timeLimitSec: number;
+  repository?: string;
 }
 
 export const api = {
@@ -123,13 +130,14 @@ export const api = {
   files: () => request<{ artifacts: Array<Artifact & { jobTitle: string }> }>("GET", "/api/artifacts"),
   memories: () => request<{ memories: MemoryRecord[] }>("GET", "/api/memories"),
   job: (id: string) => request<JobDetail>("GET", `/api/jobs/${id}`),
-  addTask: ({ title, objective, priority, timeLimitSec }: NewTask) =>
+  addTask: ({ title, objective, priority, timeLimitSec, repository }: NewTask) =>
     request("POST", "/api/jobs", {
       title,
       objective,
       priority,
       source: "You",
       hold: true,
+      repository: repository ? { name: repository } : undefined,
       constraints: { maxDurationSec: timeLimitSec },
     }),
   addGitHubIssues: (repo: string) => request<{ added: number }>("POST", "/api/import/github", { repo }),

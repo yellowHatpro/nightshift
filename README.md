@@ -50,6 +50,27 @@ A move never approves an action outside Nightshift. Use the buttons on the card 
 
 Tasks run in parallel by priority. One place is kept for short tasks, and a task that waits moves up, so a slow task does not block the others.
 
+### Real Work in Your Repositories
+
+The **runner** lets Nightshift change real code with the Claude Code on your computer:
+
+```bash
+npm install -g ./apps/cli   # Once, after `npm run build`
+cd ~/code/my-app
+nightshift runner           # Leave this window open at night
+```
+
+1. The runner makes a separate copy of the repository, on the branch `nightshift/<task>`. Your folder does not change, and nothing is pushed.
+2. Claude Code works in its sandbox, with your own login. The login stays on your computer.
+3. The runner runs your tests. If they fail, the agent gets one more attempt with the test output.
+4. The card shows the changed lines and the test result. A task without a change or without a passed test never goes to **Done** by itself.
+
+In the morning, look at the branch with `git switch nightshift/<task>`, then merge it or delete it.
+
+By default, the runner uses `npm ci` and `npm test`. Set other commands with `--setup` and `--test`. See `nightshift runner --help` for all options. The tests run on your computer with your permissions, so offer only repositories that you trust.
+
+If Nightshift runs on a Sprite, set `NIGHTSHIFT_URL` and `NIGHTSHIFT_PASSWORD` before you start the runner. Changed lines and test output go to that Sprite.
+
 ### One Engine, Three Proof Workflows
 All workflows run on the **same DAG engine** using declarative JSON packs in `capabilities/`:
 1. **Software Engineering (`software-engineer`):** Reproduces a defect, implements a fix, runs real `node --test` verification with automatic checkpoint rollback on failure, and stages a Draft PR.
@@ -68,14 +89,14 @@ Print the exact config for your machine:
 node apps/cli/dist/index.js setup-mcp
 ```
 Add the printed `nightshift` server to Claude Code, Codex, or Antigravity MCP settings (and optionally install [`skills/nightshift/SKILL.md`](skills/nightshift/SKILL.md)). Then just speak naturally:
-- *"Before I sleep, have Nightshift fix the retry bug and open a draft PR, research cloud sandbox competitors, and draft a launch thread."*
+- *"Before I sleep, have Nightshift fix the retry bug in this repository, research cloud sandbox competitors, and draft a launch thread."*
 - *"Start the night."*
 - *"Show me my Nightshift board."*
 - *"Approve the staged Draft PR from Nightshift."*
 
 ### 2. Or Use the CLI (`apps/cli`)
 ```bash
-node apps/cli/dist/index.js run "Fix retry bug and stage a Draft PR" --domain engineering --hold
+node apps/cli/dist/index.js run "Fix the retry bug" --repo my-app --hold
 node apps/cli/dist/index.js start
 node apps/cli/dist/index.js board
 node apps/cli/dist/index.js briefing

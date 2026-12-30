@@ -8,6 +8,8 @@ import { ConnectorGateway } from "./connectors/index.js";
 import { NightshiftDB } from "./db.js";
 import { DagPlanner } from "./planner.js";
 import { PolicyAndBriefingService } from "./policy.js";
+import { RepositoryJobs } from "./repository-job.js";
+import { RunnerBroker } from "./runner-broker.js";
 import { JobScheduler } from "./scheduler.js";
 import { isRunningOnSprite } from "./sprite-task.js";
 import { TaskVerifier } from "./verifier.js";
@@ -21,7 +23,8 @@ const worker = new WorkerClient(config.workerUrl, config.workerKey);
 const planner = new DagPlanner(connectors);
 const executor = new TaskExecutor(db, worker, connectors);
 const verifier = new TaskVerifier(worker, connectors);
-const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker, config.maxParallel);
+const broker = new RunnerBroker();
+const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker, config.maxParallel, new RepositoryJobs(db, broker));
 const policy = new PolicyAndBriefingService(db, connectors);
 
 scheduler.recoverInterruptedJobs();
@@ -35,6 +38,7 @@ const app = createApiApp({
   scheduler,
   policy,
   worker,
+  broker,
 });
 
 serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
