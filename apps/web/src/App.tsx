@@ -1,218 +1,393 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  api,
-  type HealthResponse,
-  type Job,
-  type MorningBriefing,
-  type SecurityDrillResult,
-} from "./api";
-import { DelegateComposer } from "./components/DelegateComposer";
-import { KanbanBoard } from "./components/KanbanBoard";
-import { MissionControl } from "./components/MissionControl";
-import { MorningBriefingView } from "./components/MorningBriefing";
-import { SecurityDrillModal } from "./components/SecurityDrillModal";
+import { Columns3, List, PanelLeft, Play, Plus, Settings2, SquareChartGantt, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
+import { api, onPasswordNeeded, watchBoard, type Board, type BoardCard, type BoardColumn } from "./api";
+import { AddTask, PasswordDialog, SystemStatus, useHealth } from "./components/Dialogs";
+import { Kanban } from "./components/Kanban";
+import { Palette, type Command } from "./components/Palette";
+import { PAGES, Sidebar, type Page } from "./components/Sidebar";
+import { TaskDetail } from "./components/TaskDetail";
+import { Files, ListView, Memory, Timeline } from "./components/Views";
+import { COLUMNS, MOD, Sign, signOf, SourceMark, Spinner, useAction } from "./ui";
 
-type Tab = "briefing" | "board" | "delegate" | "mission";
+type View = "board" | "list" | "timeline";
+const VIEWS = [
+  { key: "board", label: "Board", icon: Columns3 },
+  { key: "list", label: "List", icon: List },
+  { key: "timeline", label: "Timeline", icon: SquareChartGantt },
+] as const;
+
+const SIDE = { min: 200, max: 440, normal: 264 };
+const isNarrow = () => matchMedia("(max-width: 760px)").matches;
+
+/** Remembers the sidebar on this computer. */
+function useSidebar() {
+  const [width, setWidth] = useState(() => Number(localStorage.getItem("side-width")) || SIDE.normal);
+  const [shown, setShown] = useState(() => !isNarrow() && localStorage.getItem("side-shown") !== "no");
+  useEffect(() => {
+    localStorage.setItem("side-width", String(width));
+    if (!isNarrow()) localStorage.setItem("side-shown", shown ? "yes" : "no");
+  }, [width, shown]);
+  const resize = (w: number) => setWidth(Math.round(Math.min(SIDE.max, Math.max(SIDE.min, w))));
+  return { width, shown, setShown, resize };
+}
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("briefing");
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [briefing, setBriefing] = useState<MorningBriefing | null>(null);
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [toast, setToast] = useState<string | null>(null);
+  const [board, setBoard] = useState<Board>();
+  const [problem, setProblem] = useState("");
+  // A short message about the last drop.
+  const [message, setMessage] = useState("");
+  const [version, setVersion] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  const [dialog, setDialog] = useState<"add" | "status" | "palette" | null>(null);
+  const [password, setPassword] = useState<{ wasWrong: boolean; done: (p: string) => void; stop: () => void }>();
 
-  const [drillOpen, setDrillOpen] = useState(false);
-  const [drillRunning, setDrillRunning] = useState(false);
-  const [drillResult, setDrillResult] = useState<SecurityDrillResult | null>(null);
+  const [page, setPage] = useState<Page>("tasks");
+  const [view, setView] = useState<View>("board");
+  const [tabs, setTabs] = useState<string[]>([]);
+  // The ID of the open task. Without an ID, the page is open.
+  const [openId, setOpenId] = useState<string>();
+  const [source, setSource] = useState("");
+  const [query, setQuery] = useState("");
+  const side = useSidebar();
+  const health = useHealth(dialog === "status");
 
-  const notify = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
-  };
-
-  const refreshAll = useCallback(async () => {
+  const refresh = useCallback(async () => {
     try {
-      const [h, b, j] = await Promise.all([api.health(), api.briefing(), api.listJobs()]);
-      setHealth(h);
-      setBriefing(b);
-      setJobs(j.jobs);
+      setBoard(await api.board());
+      setProblem("");
+      setNow(Date.now());
+      setVersion((v) => v + 1);
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Failed to load Nightshift status");
-    } finally {
-      setLoading(false);
+      setProblem(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
   useEffect(() => {
-    void refreshAll();
-    const timer = setInterval(() => void refreshAll(), 4000);
-    return () => clearInterval(timer);
-  }, [refreshAll]);
+    onPasswordNeeded(
+      (wasWrong) =>
+        new Promise((resolve, reject) => {
+          const close = () => setPassword(undefined);
+          setPassword({
+            wasWrong,
+            done: (p) => (close(), resolve(p)),
+            stop: () => (close(), reject(new Error("Enter the Nightshift password to continue"))),
+          });
+        }),
+    );
 
-  const runDrill = async () => {
-    setDrillOpen(true);
-    setDrillRunning(true);
+    // An open connection keeps the Sprite awake. Close it when the user cannot see the page.
+    let connection: AbortController | undefined;
+    const update = () => {
+      connection?.abort();
+      connection = undefined;
+      if (document.hidden) return;
+      connection = new AbortController();
+      void watchBoard(refresh, () => setProblem("The live connection stopped. Nightshift tries again."), connection.signal);
+    };
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      connection?.abort();
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [refresh]);
+
+  const working = (board?.counts.working ?? 0) > 0;
+  useEffect(() => {
+    if (!working) return;
+    const clock = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(clock);
+  }, [working]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      const command = e.metaKey || e.ctrlKey;
+      if (command && !e.shiftKey && !e.altKey && (key === "k" || key === "b")) {
+        e.preventDefault();
+        if (key === "b") side.setShown((s) => !s);
+        else if (!document.querySelector("dialog[open]")) setDialog("palette");
+        return;
+      }
+      if (command || e.altKey || (e.target as HTMLElement).closest("input, textarea, select, dialog")) return;
+      if (key === "n") {
+        e.preventDefault();
+        setDialog("add");
+      }
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [side.setShown]);
+
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(""), 5000);
+    return () => clearTimeout(timer);
+  }, [message]);
+
+  const all = board?.cards ?? [];
+  const cards = source ? all.filter((c) => c.source === source) : all;
+  const sources = [...new Set(all.map((c) => c.source))];
+  const openCard = all.find((c) => c.id === openId);
+  const openTabs = tabs.flatMap((id) => all.find((c) => c.id === id) ?? []);
+  const hideOnPhone = () => isNarrow() && side.setShown(false);
+
+  const openTask = (id: string) => {
+    setTabs((t) => (t.includes(id) ? t : [...t, id]));
+    setOpenId(id);
+    hideOnPhone();
+  };
+  const closeTask = (id: string) => {
+    const at = tabs.indexOf(id);
+    const rest = tabs.filter((t) => t !== id);
+    setTabs(rest);
+    if (openId === id) setOpenId(rest[at] ?? rest[at - 1]);
+  };
+  const moveTask = async (card: BoardCard, to: BoardColumn, before?: string) => {
+    // Show the new place now. The server then sends the real board.
+    setBoard((b) => {
+      if (!b) return b;
+      const rest = b.cards.filter((c) => c.id !== card.id);
+      const at = before ? rest.findIndex((c) => c.id === before) : rest.length;
+      rest.splice(at, 0, { ...card, column: to });
+      return { ...b, cards: rest };
+    });
     try {
-      const res = await api.runSecurityDrill();
-      setDrillResult(res);
+      setMessage((await api.moveJob(card.id, to, before)).message ?? "");
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Security drill failed");
-    } finally {
-      setDrillRunning(false);
+      setMessage(err instanceof Error ? err.message : String(err));
     }
+    void refresh();
+  };
+  const openPage = (p: Page) => {
+    setPage(p);
+    setOpenId(undefined);
+    setQuery("");
+    hideOnPhone();
+  };
+  const openView = (v: View) => {
+    openPage("tasks");
+    setView(v);
   };
 
-  const pendingDecisions = briefing?.headline.pendingDecisions ?? 0;
-  const runningJobs = briefing?.headline.runningJobs ?? 0;
+  const current = PAGES.find((p) => p.key === page)!;
+  const commands = (): Command[] => [
+    { id: "add", label: "Add a task", hint: "N", icon: <Plus size={14} />, run: () => setDialog("add") },
+    ...(board?.ready ? [{ id: "start", label: "Start the night", icon: <Play size={14} />, run: () => void api.startNight().catch((e: Error) => setProblem(e.message)) }] : []),
+    ...all.map((c) => ({ id: c.id, label: c.title, hint: COLUMNS.find((k) => k.key === c.column)!.title, icon: <SourceMark name={c.source} />, run: () => openTask(c.id) })),
+    ...VIEWS.map(({ key, label, icon: Icon }) => ({ id: key, label: `Go to ${label}`, icon: <Icon size={14} />, run: () => openView(key) })),
+    ...PAGES.slice(1).map(({ key, label, icon: Icon }) => ({ id: key, label: `Go to ${label}`, icon: <Icon size={14} />, run: () => openPage(key) })),
+    { id: "side", label: side.shown ? "Hide the sidebar" : "Show the sidebar", hint: `${MOD}B`, icon: <PanelLeft size={14} />, run: () => side.setShown(!side.shown) },
+    { id: "system", label: "System", icon: <Settings2 size={14} />, run: () => setDialog("status") },
+  ];
 
   return (
-    <div className="app-shell">
-      <aside className="rail">
-        <div>
-          <div className="brand">
-            <div className="brand-mark">
-              <span className="moon-icon" aria-hidden="true" />
-              <span className="brand-name">Nightshift</span>
-            </div>
-            <p className="brand-sub">Autonomous job execution on Fly.io Sprites</p>
-          </div>
-
-          <nav className="nav-list" aria-label="Primary">
-            <button
-              className={`nav-btn ${tab === "briefing" ? "active" : ""}`}
-              onClick={() => setTab("briefing")}
-            >
-              <span>Morning Briefing</span>
-              {pendingDecisions > 0 && <span className="nav-badge">{pendingDecisions}</span>}
-            </button>
-            <button
-              className={`nav-btn ${tab === "board" ? "active" : ""}`}
-              onClick={() => setTab("board")}
-            >
-              <span>Kanban Board</span>
-              {jobs.length > 0 && <span className="nav-badge">{jobs.length}</span>}
-            </button>
-            <button
-              className={`nav-btn ${tab === "delegate" ? "active" : ""}`}
-              onClick={() => setTab("delegate")}
-            >
-              <span>Delegate a Job</span>
-            </button>
-            <button
-              className={`nav-btn ${tab === "mission" ? "active" : ""}`}
-              onClick={() => setTab("mission")}
-            >
-              <span>Mission Control</span>
-              {runningJobs > 0 && <span className="nav-badge">{runningJobs}</span>}
-            </button>
-          </nav>
-        </div>
-
-        <div className="rail-footer">
-          <div className="infra-row">
-            <span>
-              <span className={`status-dot ${health?.ok ? "ok" : "warn"}`} />
-              Control plane
-            </span>
-            <span className="mono">{health?.onSprite ? "sprite" : "local"}</span>
-          </div>
-          <div className="infra-row">
-            <span>
-              <span className={`status-dot ${health?.worker?.ok ? "ok" : "warn"}`} />
-              Worker Sprite
-            </span>
-            <span className="mono">{health?.worker?.mode ?? "offline"}</span>
-          </div>
-          <div className="infra-row">
-            <span>Capabilities</span>
-            <span className="mono">{health?.capabilitiesCount ?? 0} packs</span>
-          </div>
-          <button className="drill-btn" onClick={runDrill}>
-            Run security drill
-          </button>
-        </div>
-      </aside>
-
-      <main className="workspace">
-        {tab === "briefing" && (
-          <MorningBriefingView
-            briefing={briefing}
-            loading={loading}
-            onDecide={async (id, decision) => {
-              await api.decideAction(id, decision);
-              notify(decision === "approve" ? "Approved and executed via Connector" : "Staged action rejected");
-              await refreshAll();
-            }}
-            onRunBatch={async () => {
-              await api.runDemoBatch();
-              notify("Queued Engineering, Research, and Content jobs");
-              await refreshAll();
-              setTab("mission");
-            }}
-            onOpenJob={(jobId) => {
-              setSelectedJobId(jobId);
-              setTab("mission");
-            }}
-            onGoDelegate={() => setTab("delegate")}
-          />
-        )}
-
-        {tab === "board" && (
-          <KanbanBoard
-            jobs={jobs}
-            briefing={briefing}
-            onOpenJob={(jobId) => {
-              setSelectedJobId(jobId);
-              setTab("mission");
-            }}
-            onDecide={async (id, decision) => {
-              await api.decideAction(id, decision);
-              notify(decision === "approve" ? "Approved and executed via Connector" : "Staged action rejected");
-              await refreshAll();
-            }}
-            onRunBatch={async () => {
-              await api.runDemoBatch();
-              notify("Queued Engineering, Research, and Content jobs");
-              await refreshAll();
-            }}
-            onGoDelegate={() => setTab("delegate")}
-          />
-        )}
-
-        {tab === "delegate" && (
-          <DelegateComposer
-            onCreate={async (payload) => {
-              const { job } = await api.createJob(payload);
-              setSelectedJobId(job.id);
-              notify(`Job "${job.title}" dispatched`);
-              await refreshAll();
-              setTab("mission");
-            }}
-          />
-        )}
-
-        {tab === "mission" && (
-          <MissionControl
-            jobs={jobs}
-            selectedJobId={selectedJobId}
-            onSelectJob={setSelectedJobId}
-            onRefresh={() => void refreshAll()}
-          />
-        )}
-      </main>
-
-      {drillOpen && (
-        <SecurityDrillModal
-          result={drillResult}
-          running={drillRunning}
-          onClose={() => setDrillOpen(false)}
-          onRerun={runDrill}
-        />
+    <div className="shell">
+      {side.shown && (
+        <>
+          <aside className="sidebar" style={{ width: side.width }} aria-label="Sidebar">
+            <Sidebar
+              board={board}
+              health={health}
+              now={now}
+              page={openCard ? undefined : page}
+              openId={openCard?.id}
+              onHide={() => side.setShown(false)}
+              onSearch={() => setDialog("palette")}
+              onPage={openPage}
+              onOpen={openTask}
+              onSystem={() => setDialog("status")}
+            />
+          </aside>
+          <Resizer width={side.width} onResize={side.resize} onHide={() => side.setShown(false)} />
+          <button type="button" className="scrim" aria-label="Hide the sidebar" onClick={() => side.setShown(false)} />
+        </>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      <div className="window">
+        <div className="tabbar">
+          {!side.shown && (
+            <button type="button" className="icon-button" aria-label="Show the sidebar" title={`Show the sidebar (${MOD}B)`} onClick={() => side.setShown(true)}>
+              <PanelLeft size={15} />
+            </button>
+          )}
+          <div className="tabs">
+            <div className={`tab ${openCard ? "" : "tab-open"}`}>
+              <button type="button" aria-current={openCard ? undefined : "page"} onClick={() => setOpenId(undefined)}>
+                <current.icon size={14} /> {current.label}
+              </button>
+            </div>
+            {openTabs.map((c) => (
+              <div key={c.id} className={`tab ${c === openCard ? "tab-open" : ""}`} onAuxClick={(e) => e.button === 1 && closeTask(c.id)}>
+                <button type="button" aria-current={c === openCard ? "page" : undefined} title={c.title} onClick={() => setOpenId(c.id)}>
+                  <SourceMark name={c.source} /> <span>{c.title}</span> <Sign state={signOf(c)} />
+                </button>
+                <button type="button" className="tab-close" aria-label={`Close ${c.title}`} onClick={() => closeTask(c.id)}>
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+            <button type="button" className="icon-button" aria-label="Add a task" title="Add a task (N)" onClick={() => setDialog("add")}>
+              <Plus size={15} />
+            </button>
+          </div>
+          {board && <Night board={board} />}
+        </div>
+
+        <main className="pane">
+          {problem && (
+            <p className="notice" role="alert">
+              {problem}
+              <button type="button" className="button" onClick={refresh}>
+                Try again
+              </button>
+            </p>
+          )}
+          {openCard ? (
+            <TaskDetail key={openCard.id} card={openCard} now={now} version={version} />
+          ) : page !== "tasks" ? (
+            <>
+              <header className="pane-head">
+                <h1>{current.label}</h1>
+                <input type="search" className="find push" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />
+              </header>
+              {page === "files" ? <Files version={version} query={query} onOpen={openTask} /> : <Memory version={version} query={query} />}
+            </>
+          ) : all.length === 0 ? (
+            board && <FirstTask onAdd={() => setDialog("add")} />
+          ) : (
+            <>
+              <header className="pane-head">
+                <div className="views" role="group" aria-label="View">
+                  {VIEWS.map(({ key, label, icon: Icon }) => (
+                    <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)}>
+                      <Icon size={14} /> <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+                <span className="pane-about push" title="No model is connected, so tasks write prepared results.">
+                  {board?.sampleMode && "Sample results"}
+                </span>
+                {sources.length > 1 && (
+                  <select className="quiet" aria-label="Agent" value={source} onChange={(e) => setSource(e.target.value)}>
+                    <option value="">All agents</option>
+                    {sources.map((s) => (
+                      <option key={s}>{s}</option>
+                    ))}
+                  </select>
+                )}
+              </header>
+              {view === "list" ? (
+                <ListView cards={cards} now={now} onOpen={openTask} />
+              ) : view === "timeline" ? (
+                <Timeline cards={cards} now={now} onOpen={openTask} />
+              ) : (
+                <Kanban cards={cards} now={now} onOpen={openTask} onAdd={() => setDialog("add")} onMove={moveTask} />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {message && (
+        <p className="toast" role="status">
+          {message}
+        </p>
+      )}
+      {dialog === "palette" && <Palette commands={commands()} onClose={() => setDialog(null)} />}
+      {dialog === "add" && <AddTask github={Boolean(health?.connectors.some((c) => c.connector === "github" && c.mode !== "simulated"))} onClose={() => setDialog(null)} />}
+      {dialog === "status" && <SystemStatus health={health} onClose={() => setDialog(null)} />}
+      {password && <PasswordDialog wasWrong={password.wasWrong} onSubmit={password.done} onClose={password.stop} />}
+    </div>
+  );
+}
+
+/** Drag to change the width. Drag far to the left to hide the sidebar. Double-click to reset. */
+function Resizer({ width, onResize, onHide }: { width: number; onResize: (w: number) => void; onHide: () => void }) {
+  // The width at the start of the drag.
+  const from = useRef(0);
+  const move = (e: PointerEvent) => {
+    if (!from.current) return;
+    if (e.clientX < SIDE.min / 2) {
+      onResize(from.current);
+      onHide();
+    } else onResize(e.clientX);
+  };
+  const onKey = (e: ReactKeyboardEvent) => {
+    const step = { ArrowLeft: -16, ArrowRight: 16 }[e.key];
+    if (step) onResize(width + step);
+  };
+  return (
+    <div
+      className="resizer"
+      role="separator"
+      tabIndex={0}
+      aria-label="Width of the sidebar"
+      aria-orientation="vertical"
+      aria-valuemin={SIDE.min}
+      aria-valuemax={SIDE.max}
+      aria-valuenow={width}
+      onPointerDown={(e) => {
+        from.current = width;
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={move}
+      onPointerUp={() => (from.current = 0)}
+      onPointerCancel={() => (from.current = 0)}
+      onDoubleClick={() => onResize(SIDE.normal)}
+      onKeyDown={onKey}
+    />
+  );
+}
+
+/** Starts the night, or says that the user can sleep. */
+function Night({ board }: { board: Board }) {
+  const start = useAction();
+  const active = board.counts.working + board.counts.tonight - board.ready > 0;
+  return (
+    <div className="night">
+      {start.error ? (
+        <span className="error" role="alert">
+          {start.error}
+        </span>
+      ) : (
+        active && (
+          <span role="status">
+            <Spinner /> You can go to sleep now
+          </span>
+        )
+      )}
+      {board.ready > 0 && (
+        <button type="button" className="button button-primary" disabled={start.busy} onClick={() => start.run(api.startNight)}>
+          {active ? `Add ${board.ready} to this night` : "Start the night"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function FirstTask({ onAdd }: { onAdd: () => void }) {
+  const { busy, error, run } = useAction();
+  return (
+    <div className="first">
+      <h1>What must be done tonight?</h1>
+      <p>
+        Tell Claude Code or Codex: <b>Use Nightshift to do these tasks tonight.</b>
+      </p>
+      <p>Your agent asks its questions now, then puts the tasks here.</p>
+      <div className="buttons">
+        <button type="button" className="button button-primary" onClick={onAdd}>
+          Add a task
+        </button>
+        <button type="button" className="button" disabled={busy} onClick={() => run(api.runSamples)}>
+          Run sample tasks
+        </button>
+      </div>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

@@ -1,158 +1,49 @@
-export interface ConnectorStatus {
-  connector: string;
-  mode: "sprite_gateway" | "direct_token" | "simulated";
-  endpoint: string;
-}
+import type {
+  Artifact,
+  BoardColumn,
+  Choice,
+  Job,
+  JobEvent,
+  MemoryRecord,
+  Priority,
+  StagedAction,
+  TaskNode,
+  VerificationReport,
+} from "@nightshift/core";
 
-export interface HealthResponse {
-  ok: boolean;
-  service: string;
-  onSprite: boolean;
-  publicDemo: boolean;
-  capabilitiesCount: number;
-  worker: {
-    ok: boolean;
-    mode?: "sprite" | "local";
-    zeroProviderKeysInEnv?: boolean;
-    executedCommands?: number;
-    error?: string;
-  };
-  connectors: ConnectorStatus[];
-}
+export type { Artifact, BoardColumn, Choice, MemoryRecord, Priority, StagedAction };
 
-export interface Job {
+export interface BoardCard {
   id: string;
   title: string;
-  objective: string;
-  domainHint?: string;
-  status: string;
-  spentUsd: number;
-  summary?: string;
-  error?: string;
-  createdAt: string;
+  column: BoardColumn;
+  status: Job["status"];
+  priority: Priority;
+  source: string;
+  domain?: string;
+  steps: {
+    done: number;
+    total: number;
+    current?: string;
+    items: Array<{ title: string; status: TaskNode["status"]; attempts: number; startedAt?: string; completedAt?: string }>;
+  };
+  checks: { passed: number; total: number };
+  timeLimitSec: number;
+  queuedAt?: string;
+  startedAt?: string;
   completedAt?: string;
-  constraints: {
-    maxBudgetUsd: number;
-    maxDurationSec: number;
-    maxTasks: number;
-    approvalMode: string;
-  };
-  trigger: {
-    type: string;
-    schedule?: string;
-  };
+  note?: string;
+  choices: Choice[];
+  actions: Array<{ id: string; title: string; description: string; easyToUndo: boolean; target: string }>;
+  simulatedAction: boolean;
 }
 
-export interface TaskNode {
-  id: string;
-  jobId: string;
-  title: string;
-  instructions: string;
-  dependsOn: string[];
-  capabilityId: string;
-  runtime: string;
-  riskLevel: string;
-  preCheckpointId?: string;
-  postCheckpointId?: string;
-  attempts: number;
-  maxAttempts: number;
-  status: string;
-  outputSummary?: string;
-  error?: string;
-}
-
-export interface Artifact {
-  id: string;
-  jobId: string;
-  taskId: string;
-  kind: string;
-  name: string;
-  pathOrUri: string;
-  contentPreview?: string;
-  summary: string;
-  createdAt: string;
-}
-
-export interface StagedAction {
-  id: string;
-  jobId: string;
-  taskId: string;
-  jobTitle?: string;
-  title: string;
-  description: string;
-  connector: string;
-  method: string;
-  endpoint: string;
-  payloadPreview: Record<string, unknown>;
-  status: string;
-  executionResult?: string;
-  createdAt: string;
-}
-
-export interface VerificationReport {
-  id: string;
-  taskId: string;
-  attempt: number;
-  passed: boolean;
-  deterministicChecks: Array<{
-    name: string;
-    type: string;
-    passed: boolean;
-    evidence: string;
-  }>;
-  criticReview?: {
-    model: string;
-    score: number;
-    verdict: string;
-    findings: string[];
-  };
-}
-
-export interface MemoryRecord {
-  id: string;
-  namespace: string;
-  title: string;
-  content: string;
-  sourceJobId: string;
-  tags: string[];
-  createdAt: string;
-}
-
-export interface JobEvent {
-  id?: number;
-  jobId: string;
-  taskId?: string;
-  level: "info" | "warn" | "error" | "success";
-  type: string;
-  message: string;
-  createdAt: string;
-}
-
-export interface MorningBriefing {
-  generatedAt: string;
-  headline: {
-    completedJobs: number;
-    runningJobs: number;
-    needsAttentionJobs: number;
-    pendingDecisions: number;
-    totalSpentUsd: number;
-    verifiedChecksPassed: number;
-    totalMemories: number;
-  };
-  pendingActions: Array<StagedAction & { jobTitle: string }>;
-  completedBriefs: Array<{
-    job: Job;
-    tasks: TaskNode[];
-    artifacts: Artifact[];
-    verifications: VerificationReport[];
-    stagedActions: StagedAction[];
-  }>;
-  attentionItems: Array<{
-    job: Job;
-    tasks: TaskNode[];
-    verifications: VerificationReport[];
-  }>;
-  recentMemories: MemoryRecord[];
+export interface Board {
+  cards: BoardCard[];
+  counts: Record<BoardColumn, number>;
+  ready: number;
+  maxParallel: number;
+  sampleMode: boolean;
 }
 
 export interface JobDetail {
@@ -164,52 +55,121 @@ export interface JobDetail {
   events: JobEvent[];
 }
 
-export interface SecurityDrillResult {
-  ok: boolean;
-  workerDrill: {
-    ok: boolean;
-    mode: string;
-    checks: {
-      zeroSecretsInWorkerEnv: boolean;
-      envProbeOutput: string;
-      pathTraversalBlocked: boolean;
-      checkpointId: string;
-      checkpointDurationMs: number;
-      tamperedValue: string;
-      restoredValue: string;
-      rollbackVerified: boolean;
-    };
-  };
-  connectorPolicyDrill: {
-    draftPrAllowed: { allowed: boolean; reason: string };
-    mergeBlocked: { allowed: boolean; reason: string };
-  };
+export interface Health {
+  onSprite: boolean;
+  worker: { ok: boolean; mode?: "sprite" | "local"; zeroProviderKeysInEnv?: boolean };
+  connectors: Array<{ connector: string; mode: "sprite_gateway" | "direct_token" | "simulated" }>;
 }
 
-async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
+export interface DrillResult {
+  workerDrill: {
+    checks: { zeroSecretsInWorkerEnv: boolean; pathTraversalBlocked: boolean; rollbackVerified: boolean };
+  };
+  connectorPolicyDrill: { draftPrAllowed: { allowed: boolean }; mergeBlocked: { allowed: boolean } };
+}
+
+const PASSWORD_KEY = "nightshift-password";
+
+/** Shows the password dialog. The promise rejects when the user closes the dialog. */
+type AskPassword = (wasWrong: boolean) => Promise<string>;
+let askPassword: AskPassword = () => Promise.reject(new Error("Enter the Nightshift password to continue"));
+let asking: Promise<void> | undefined;
+
+export function onPasswordNeeded(ask: AskPassword): void {
+  askPassword = ask;
+}
+
+const authHeader = (): Record<string, string> => {
+  const password = sessionStorage.getItem(PASSWORD_KEY);
+  return password ? { Authorization: `Bearer ${password}` } : {};
+};
+
+/** Sends a request. If the server needs the password, asks for it once and tries again. */
+async function send(url: string, init: RequestInit = {}): Promise<Response> {
+  for (;;) {
+    const used = sessionStorage.getItem(PASSWORD_KEY);
+    const res = await fetch(url, { ...init, headers: { ...init.headers, ...authHeader() } });
+    if (res.status !== 401) return res;
+    // Another request can store a new password while this one waits for its answer.
+    if (used !== sessionStorage.getItem(PASSWORD_KEY)) continue;
+    asking ??= askPassword(used !== null)
+      .then((password) => sessionStorage.setItem(PASSWORD_KEY, password))
+      .finally(() => (asking = undefined));
+    await asking;
+  }
+}
+
+async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await send(url, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
-  return data as T;
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) throw new Error(data.error ?? `The request failed (${res.status})`);
+  return data;
+}
+
+export interface NewTask {
+  title: string;
+  objective: string;
+  priority: Priority;
+  timeLimitSec: number;
 }
 
 export const api = {
-  health: () => jsonFetch<HealthResponse>("/api/health"),
-  briefing: () => jsonFetch<MorningBriefing>("/api/briefing"),
-  listJobs: () => jsonFetch<{ jobs: Job[] }>("/api/jobs"),
-  getJob: (id: string) => jsonFetch<JobDetail>(`/api/jobs/${id}`),
-  createJob: (payload: Record<string, unknown>) =>
-    jsonFetch<{ job: Job }>("/api/jobs", { method: "POST", body: JSON.stringify(payload) }),
-  approvePlan: (id: string) => jsonFetch<{ ok: boolean }>(`/api/jobs/${id}/approve-plan`, { method: "POST" }),
-  cancelJob: (id: string) => jsonFetch<{ job: Job }>(`/api/jobs/${id}/cancel`, { method: "POST" }),
-  decideAction: (id: string, decision: "approve" | "reject") =>
-    jsonFetch<{ action: StagedAction }>(`/api/staged-actions/${id}/${decision}`, { method: "POST" }),
-  runDemoBatch: () => jsonFetch<{ queued: string[]; note: string }>("/api/demo/run-nightshift-batch", { method: "POST" }),
-  runSecurityDrill: () => jsonFetch<SecurityDrillResult>("/api/drill/security", { method: "POST" }),
+  board: () => request<Board>("GET", "/api/board"),
+  health: () => request<Health>("GET", "/api/health"),
+  files: () => request<{ artifacts: Array<Artifact & { jobTitle: string }> }>("GET", "/api/artifacts"),
+  memories: () => request<{ memories: MemoryRecord[] }>("GET", "/api/memories"),
+  job: (id: string) => request<JobDetail>("GET", `/api/jobs/${id}`),
+  addTask: ({ title, objective, priority, timeLimitSec }: NewTask) =>
+    request("POST", "/api/jobs", {
+      title,
+      objective,
+      priority,
+      source: "You",
+      hold: true,
+      constraints: { maxDurationSec: timeLimitSec },
+    }),
+  addGitHubIssues: (repo: string) => request<{ added: number }>("POST", "/api/import/github", { repo }),
+  startNight: () => request("POST", "/api/night/start"),
+  runSamples: () => request("POST", "/api/demo/run-nightshift-batch"),
+  setPriority: (id: string, priority: Priority) => request("PATCH", `/api/jobs/${id}`, { priority }),
+  moveJob: (id: string, to: BoardColumn, before?: string) =>
+    request<{ message?: string }>("POST", `/api/jobs/${id}/move`, { to, before }),
+  continueJob: (id: string) => request("POST", `/api/jobs/${id}/continue`),
+  approvePlan: (id: string) => request("POST", `/api/jobs/${id}/approve-plan`),
+  cancelJob: (id: string) => request("POST", `/api/jobs/${id}/cancel`),
+  reviewChoice: (id: string, choiceId: string, decision: "keep" | "change", instead?: string) =>
+    request("POST", `/api/jobs/${id}/choices/${choiceId}`, { decision, instead }),
+  decideAction: (id: string, decision: "approve" | "reject") => request("POST", `/api/staged-actions/${id}/${decision}`),
+  drill: () => request<DrillResult>("POST", "/api/drill/security"),
 };
+
+/**
+ * Calls onChange each time the board changes, until the signal aborts.
+ * This uses fetch because EventSource cannot send the password header.
+ */
+export async function watchBoard(onChange: () => void, onLost: () => void, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted) {
+    try {
+      const res = await send("/api/board/stream", { signal });
+      if (!res.ok || !res.body) throw new Error("The live connection failed");
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const messages = (buffer + value).split("\n\n");
+        buffer = messages.pop() ?? "";
+        if (messages.some((m) => m.includes("event: change"))) onChange();
+      }
+    } catch {
+      // Falls through to the retry below.
+    }
+    if (signal.aborted) return;
+    onLost();
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}

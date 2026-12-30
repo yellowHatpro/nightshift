@@ -1,0 +1,199 @@
+import { X } from "lucide-react";
+import { useState, type ComponentProps, type FormEvent } from "react";
+import { api, type BoardCard, type Choice, type Priority } from "../api";
+import { duration, isFailed, minutes, shortReason, startsNext, SourceMark, Spinner, useAction, workedMs } from "../ui";
+
+const PRIORITY_LABEL: Record<Priority, string> = { high: "High priority", normal: "Normal priority", low: "Low priority" };
+
+/** Says where an action goes, for example "GitHub, owner/name". */
+function destination(target: string): string {
+  const [connector = "", , endpoint = ""] = target.split(" ");
+  const repo = /^\/repos\/([^/]+\/[^/]+)/.exec(endpoint)?.[1];
+  const name = connector === "github" ? "GitHub" : connector;
+  return repo ? `${name}, ${repo}` : name;
+}
+
+interface CardProps {
+  card: BoardCard;
+  now: number;
+  onOpen?: () => void;
+  /** Lets the keyboard lift the card from its title. */
+  handle?: ComponentProps<"button">;
+}
+
+export function Card({ card, now, onOpen, handle }: CardProps) {
+  const working = card.column === "working" && !startsNext(card);
+  const failed = isFailed(card);
+  const started = card.startedAt && card.column !== "tonight" && !startsNext(card);
+  // A narrow card cuts the end of this line, so the most important part comes first.
+  const about = [
+    card.priority !== "normal" && ["tonight", "working"].includes(card.column) && PRIORITY_LABEL[card.priority],
+    card.steps.total > 0 && `${card.steps.done}/${card.steps.total} steps`,
+    card.source,
+  ].filter(Boolean);
+  return (
+    <article className="card">
+      <h3>
+        <SourceMark name={card.source} />
+        <button type="button" className="card-open" onClick={onOpen} {...handle}>
+          {card.title}
+        </button>
+      </h3>
+      {working && (
+        <p className="card-note card-now">
+          <Spinner /> {card.steps.current ?? (card.steps.total ? "Prepares the next step" : "Reads the task and makes a plan")}
+        </p>
+      )}
+      {failed && card.note && <p className="card-note bad">{shortReason(card.note)}</p>}
+      {!failed && card.note && card.status !== "COMPLETED" && <p className="card-note">{shortReason(card.note)}</p>}
+      {card.simulatedAction && <p className="card-note">Simulated. Nothing was sent.</p>}
+      <CardActions card={card} />
+      <p className="card-about">
+        <span>{about.join(" · ")}</span>
+        <time title={started ? "Time used" : "Time limit"}>{started ? duration(workedMs(card, now)) : minutes(card.timeLimitSec)}</time>
+      </p>
+    </article>
+  );
+}
+
+/** The decisions that the user can make for a task. The card and the detail view both show them. */
+export function CardActions({ card }: { card: BoardCard }) {
+  const { busy, error, run } = useAction();
+  const canContinue = card.column !== "done" && ["FAILED", "NEEDS_ATTENTION", "NEEDS_MORE_TIME"].includes(card.status);
+  // Review the choices when the work is complete.
+  const choice = card.status === "COMPLETED" ? card.choices.find((c) => c.review === "open") : undefined;
+  const waitsForPlan = card.status === "AWAITING_PLAN_APPROVAL";
+  const waitsForNight = card.status === "READY" || card.status === "QUEUED";
+  // A choice comes first. The other decisions can depend on it.
+  const action = choice ? undefined : card.actions[0];
+
+  if (!choice && !action && !canContinue && !waitsForPlan && !waitsForNight) return null;
+  return (
+    <div className="actions">
+      {choice && <ChoiceReview jobId={card.id} choice={choice} busy={busy} run={run} />}
+      {action && (
+        <>
+          <p className="decision">
+            <b>{action.title}</b>
+            <span>
+              {destination(action.target)}. {!action.easyToUndo && "Not easy to undo."}
+            </span>
+          </p>
+          <div className="buttons">
+            <button type="button" className="button button-strong" disabled={busy} onClick={() => run(() => api.decideAction(action.id, "approve"))}>
+              {action.easyToUndo ? "Open draft PR" : "Approve"}
+            </button>
+            <button type="button" className="button" disabled={busy} onClick={() => run(() => api.decideAction(action.id, "reject"))}>
+              {action.easyToUndo ? "Skip" : "Reject"}
+            </button>
+          </div>
+        </>
+      )}
+      {(canContinue || waitsForPlan) && (
+        <div className="buttons">
+          <button
+            type="button"
+            className="button button-strong"
+            disabled={busy}
+            onClick={() => run(() => (waitsForPlan ? api.approvePlan(card.id) : api.continueJob(card.id)))}
+          >
+            {waitsForPlan ? "Approve plan" : "Continue"}
+          </button>
+          <button type="button" className="button" disabled={busy} onClick={() => run(() => api.cancelJob(card.id))}>
+            Remove
+          </button>
+        </div>
+      )}
+      {waitsForNight && (
+        <div className="buttons buttons-row on-hover">
+          <select
+            className="button"
+            aria-label={`Priority of ${card.title}`}
+            value={card.priority}
+            disabled={busy}
+            onChange={(e) => run(() => api.setPriority(card.id, e.target.value as Priority))}
+          >
+            {(["high", "normal", "low"] as const).map((p) => (
+              <option key={p} value={p}>
+                {PRIORITY_LABEL[p]}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={`Remove ${card.title}`}
+            title="Remove"
+            disabled={busy}
+            onClick={() => run(() => api.cancelJob(card.id))}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ChoiceReview(props: {
+  jobId: string;
+  choice: Choice;
+  busy: boolean;
+  run: (action: () => Promise<unknown>) => Promise<boolean>;
+}) {
+  const { jobId, choice, busy, run } = props;
+  const [changing, setChanging] = useState(false);
+  const [instead, setInstead] = useState("");
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(() => api.reviewChoice(jobId, choice.id, "change", instead));
+  };
+
+  return (
+    <>
+      <p className="decision">
+        <span>{choice.question}</span>
+        <b>{choice.chosen}</b>
+      </p>
+      {changing ? (
+        <form onSubmit={submit}>
+          <label>
+            What do you want instead?
+            <input autoFocus required maxLength={1000} value={instead} onChange={(e) => setInstead(e.target.value)} />
+          </label>
+          {choice.alternatives.length > 0 && (
+            <div className="options">
+              {choice.alternatives.map((a) => (
+                <button key={a} type="button" className="option" onClick={() => setInstead(a)}>
+                  {a}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="buttons">
+            <button type="submit" className="button button-strong" disabled={busy}>
+              Add new task
+            </button>
+            <button type="button" className="button" onClick={() => setChanging(false)}>
+              Back
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="buttons">
+          <button type="button" className="button button-strong" disabled={busy} onClick={() => run(() => api.reviewChoice(jobId, choice.id, "keep"))}>
+            Keep it
+          </button>
+          <button type="button" className="button" disabled={busy} onClick={() => setChanging(true)}>
+            Change it
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,180 @@
+import { ChevronRight, FileText } from "lucide-react";
+import { useEffect, useState } from "react";
+import { api, type BoardCard, type JobDetail } from "../api";
+import { duration, minutes, shortReason, Sign, SourceMark, Status, useAction, workedMs } from "../ui";
+import { CardActions } from "./Card";
+
+const STEP: Record<string, { label: string; sign: "tonight" | "working" | "done" | "failed" }> = {
+  PENDING: { label: "Waiting", sign: "tonight" },
+  RUNNING: { label: "In progress", sign: "working" },
+  VERIFYING: { label: "Checking", sign: "working" },
+  SUCCEEDED: { label: "Done", sign: "done" },
+  FAILED: { label: "Failed", sign: "failed" },
+  BLOCKED: { label: "Blocked", sign: "tonight" },
+  SKIPPED: { label: "Skipped", sign: "tonight" },
+};
+
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** The full record of one task, in its own tab. `version` changes when the board changes, which loads the record again. */
+export function TaskDetail({ card, now, version }: { card: BoardCard; now: number; version: number }) {
+  const [detail, setDetail] = useState<JobDetail>();
+  const load = useAction();
+  const stop = useAction();
+  useEffect(() => {
+    void load.run(async () => setDetail(await api.job(card.id)));
+  }, [card.id, version]);
+
+  // Show the last check result of each step. An earlier failed attempt was replaced.
+  const reports = new Map(detail?.verifications.map((v) => [v.taskId, v]));
+  const reviewed = card.choices.filter((c) => c.review !== "open");
+  const error = load.error || stop.error;
+
+  return (
+    <>
+      <header className="pane-head">
+        <SourceMark name={card.source} />
+        <h1>{card.title}</h1>
+        <span className="pane-about">{card.source}</span>
+        {card.column === "working" && (
+          <button type="button" className="button push" disabled={stop.busy} onClick={() => stop.run(() => api.cancelJob(card.id))}>
+            Stop
+          </button>
+        )}
+      </header>
+      <div className="task">
+        <div className="task-main">
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+          <CardActions card={card} />
+          <p className="prose">{detail?.job.objective ?? "Loading the task…"}</p>
+          {detail && (detail.job.error || detail.job.summary) && (
+            <p className={`prose ${detail.job.error ? "bad" : "muted"}`}>{detail.job.error ? shortReason(detail.job.error) : detail.job.summary}</p>
+          )}
+
+          {detail && detail.tasks.length > 0 && (
+            <section>
+              <h2>Steps</h2>
+              {detail.tasks.map((t) => (
+                <details key={t.id} className="line" open={t.status === "FAILED"}>
+                  <summary>
+                    <ChevronRight size={12} className="chevron" />
+                    <Sign state={(STEP[t.status] ?? STEP.PENDING!).sign} />
+                    <span className="item-text">
+                      {t.title} {t.attempts > 1 && <small>{t.attempts} attempts</small>}
+                    </span>
+                    <time>{t.startedAt ? duration(workedMs(t, now)) : STEP[t.status]?.label}</time>
+                  </summary>
+                  <div className="line-body">
+                    {(t.error || t.outputSummary) && <p>{t.error ? shortReason(t.error) : t.outputSummary}</p>}
+                    {reports.get(t.id)?.deterministicChecks.map((c, i) => (
+                      <details key={i} className="check">
+                        <summary>
+                          <Sign state={c.passed ? "done" : "failed"} /> {c.name.replaceAll("_", " ")}
+                        </summary>
+                        <pre>{c.evidence}</pre>
+                      </details>
+                    ))}
+                    {!t.error && !t.outputSummary && !reports.get(t.id) && <p>No result yet.</p>}
+                  </div>
+                </details>
+              ))}
+            </section>
+          )}
+
+          {reviewed.length > 0 && (
+            <section>
+              <h2>Your choices</h2>
+              {reviewed.map((c) => (
+                <p key={c.id} className="prose">
+                  {c.question} <b>{c.chosen}</b> ({c.review})
+                </p>
+              ))}
+            </section>
+          )}
+
+          {detail && detail.artifacts.length > 0 && (
+            <section>
+              <h2>Files</h2>
+              {detail.artifacts.map((a) => (
+                <details key={a.id} className="line">
+                  <summary>
+                    <ChevronRight size={12} className="chevron" />
+                    <FileText size={13} />
+                    <span className="item-text">
+                      {a.name} <small>{a.summary}</small>
+                    </span>
+                  </summary>
+                  <pre>{a.contentPreview || "This file has no preview."}</pre>
+                </details>
+              ))}
+            </section>
+          )}
+
+          {detail && detail.stagedActions.length > 0 && (
+            <section>
+              <h2>Actions outside Nightshift</h2>
+              {detail.stagedActions.map((a) => (
+                <details key={a.id} className="line">
+                  <summary>
+                    <ChevronRight size={12} className="chevron" />
+                    <span className="item-text">{a.title}</span>
+                    <time>{a.status.toLowerCase().replaceAll("_", " ")}</time>
+                  </summary>
+                  <pre>{JSON.stringify(a.payloadPreview, null, 2)}</pre>
+                </details>
+              ))}
+            </section>
+          )}
+
+          {detail && (
+            <section>
+              <h2>Log</h2>
+              <details className="line">
+                <summary>
+                  <ChevronRight size={12} className="chevron" />
+                  <span className="item-text">{detail.events.length} events</span>
+                </summary>
+                <ol className="log">
+                  {detail.events.map((e, i) => (
+                    <li key={i} className={e.level === "error" ? "bad" : undefined}>
+                      <time>{clock(e.createdAt)}</time> {e.message}
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            </section>
+          )}
+        </div>
+
+        <dl className="facts">
+          <dt>Status</dt>
+          <dd>
+            <Status card={card} />
+          </dd>
+          <dt>Priority</dt>
+          <dd className="cap">{card.priority}</dd>
+          <dt>Type</dt>
+          <dd className="cap">{(card.domain ?? "General").replaceAll("-", " ")}</dd>
+          <dt>Started</dt>
+          <dd>{card.startedAt ? clock(card.startedAt) : "Not yet"}</dd>
+          <dt>Time</dt>
+          <dd>
+            {duration(workedMs(card, now))} of {minutes(card.timeLimitSec)}
+          </dd>
+          <dt>Steps</dt>
+          <dd>
+            {card.steps.done} of {card.steps.total}
+          </dd>
+          <dt>Checks</dt>
+          <dd>
+            {card.checks.passed} of {card.checks.total} passed
+          </dd>
+        </dl>
+      </div>
+    </>
+  );
+}
