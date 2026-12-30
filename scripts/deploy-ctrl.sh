@@ -30,8 +30,7 @@ npm run build
 echo "2/3 Packaging and pushing to $CTRL"
 tmp=$(mktemp -d)
 mkdir -p "$tmp/nightshift"
-cp package.json "$tmp/nightshift/"
-cp -r packages/core/package.json packages/core/dist "$tmp/nightshift/" 2>/dev/null || true
+cp package.json package-lock.json "$tmp/nightshift/"
 mkdir -p "$tmp/nightshift/packages/core" "$tmp/nightshift/apps/ctrl" "$tmp/nightshift/apps/web"
 cp packages/core/package.json "$tmp/nightshift/packages/core/"
 cp -r packages/core/dist "$tmp/nightshift/packages/core/"
@@ -66,3 +65,7 @@ echo "3/3 Starting/restarting sprite-env service on :8080"
 URL=$("$SPRITE" info -s "$CTRL" | awk '/^URL/{print $2}')
 echo "Deployed Nightshift Control Plane: $URL"
 echo "The board asks for the NIGHTSHIFT_PASSWORD value in .env.ctrl."
+echo
+echo "By default, only your Fly.io organization can open this URL. The runner and the GitHub webhook need a public URL."
+echo "Then everyone can reach the sign-in, and only the password protects the board. To accept this, run:"
+echo "  $SPRITE config update -s $CTRL --url-auth public"

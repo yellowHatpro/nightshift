@@ -157,6 +157,7 @@ Copy `.env.example` to `.env` and add `OPENROUTER_API_KEY` (or live Fly.io Sprit
    bash scripts/deploy-ctrl.sh
    ```
    The script writes a random `NIGHTSHIFT_PASSWORD` to `.env.ctrl`. The board asks for it. For a public read-only board, set `NIGHTSHIFT_PUBLIC_VIEW=true`. Changes always need the password.
+5. Your runner and the GitHub webhook need a public URL. The script prints the command that makes the URL public. After that, only the password protects the board, so keep the random password.
 
 ### Add Tasks From GitHub Issues (Optional)
 
