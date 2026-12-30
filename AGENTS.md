@@ -13,7 +13,7 @@ This document is the canonical guide for AI coding agents and human contributors
 - Nothing irreversible happens while the user sleeps. Nightshift prepares the action and the user approves it.
 - The fundamental abstraction is a **Job**, not a conversation.
 - Users delegate work naturally from **Claude Code, Codex, Antigravity (AGY)** (via MCP or Skill), the **CLI**, webhooks/cron, or the Web UI, and return later to a **Morning Briefing** of verified deliverables, receipts, and 1-click approvals.
-- The Web UI is a **Kanban Job Tracker & Morning Briefing dashboard**, never a chat box.
+- The Web UI is one **Kanban board**, never a chat box. It closes its live connection when the page is hidden, because an open connection keeps a Sprite awake.
 
 ---
 
@@ -32,7 +32,7 @@ Nightshift enforces a strict security boundary across two Fly.io Sprites (plus l
   └──────────┬──────────────────┬──────────────────┬───────────────────────────┘
              │ Gateway          │ Gateway          │ HTTPS + X-Nightshift-Key
              ▼                  ▼                  ▼
-      OpenRouter / GitHub / Slack / Search    ┌─ nightshift-worker (Untrusted) ─┐
+      OpenRouter / GitHub / Search            ┌─ nightshift-worker (Untrusted) ─┐
       (Keys stay in Fly control plane;        │ ZERO Connector grants           │
        deny-by-default endpoint policies)     │ Strict egress deny-all policy   │
                                               │ Isolated /work/jobs/<id>        │
@@ -57,8 +57,8 @@ The diagram shows the code as it is today. Section 6 adds a third zone, the **Lo
 | `apps/worker/` | `@nightshift/worker` — Untrusted execution & checkpoint HTTP daemon | **Zero external npm dependencies** (Node 22+ stdlib only) |
 | `apps/ctrl/` | `@nightshift/ctrl` — Control plane API, SQLite WAL+FTS5 DB, Planner, Scheduler, Multi-Runtime Executor, Verifier, Policy/Briefing, Connectors | Uses built-in `node:sqlite` (zero native C++ addons) |
 | `apps/mcp/` | `@nightshift/mcp` — Stdio JSON-RPC 2.0 MCP server for Claude Code, Codex, and Antigravity | **Zero external npm dependencies** |
-| `apps/cli/` | `@nightshift/cli` — `nightshift` terminal CLI (`run`, `board`, `briefing`, `status`, `approve`, `reject`, `drill`, `setup-mcp`) | **Zero external npm dependencies** |
-| `apps/web/` | `@nightshift/web` — React + Vite Kanban Board, Morning Briefing, Delegate Composer, Mission Control UI | Built to `apps/web/dist` and served by `apps/ctrl` |
+| `apps/cli/` | `@nightshift/cli` — `nightshift` terminal CLI (`run`, `start`, `board`, `briefing`, `status`, `approve`, `reject`, `drill`, `setup-mcp`) | **Zero external npm dependencies** |
+| `apps/web/` | `@nightshift/web` — React + Vite board: sidebar, six-column board with drag and drop (every card can go to every column, see `moveJob` in `apps/ctrl/src/scheduler.ts`), list and timeline views, files, memory, a task detail view, and an add-task dialog | Built to `apps/web/dist` and served by `apps/ctrl` |
 | `capabilities/` | Declarative JSON Capability Packs (`software-engineer`, `web-researcher`, `technical-analyst`, `content-writer`) | New domains live here, not in hardcoded orchestrator branches |
 | `skills/nightshift/` | Portable `SKILL.md` for natural-language delegation from Claude Code / Codex / AGY | Mirrors MCP tool semantics |
 | `scripts/` | `dev-local.sh`, `build-worker-baseline.sh`, `deploy-ctrl.sh` | Reproducible local & Fly.io Sprite operations |
@@ -72,10 +72,10 @@ The diagram shows the code as it is today. Section 6 adds a third zone, the **Lo
    - Do **not** hardcode vertical workflow state machines in `apps/ctrl/src/scheduler.ts` or `apps/ctrl/src/api.ts`.
    - New domains and integrations must be expressed as declarative `capabilities/*.json` packs, `ConnectorGrant` policies, and `VerifierSpec` checks.
 2. **Stage-Don't-Commit External Side Effects:**
-   - Irreversible external mutations (merging PRs, publishing posts, posting to Slack, modifying production systems) must default to `StagedAction` proposals surfaced in the Morning Briefing for explicit human approval.
+   - Irreversible external mutations (merging PRs, publishing posts, modifying production systems) must default to `StagedAction` proposals surfaced in the Morning Briefing for explicit human approval.
    - Re-evaluate `ConnectorGateway.checkPolicy()` both during execution and at approval/commit time. Block rules always take precedence over allow rules (`isEndpointAllowed` in `packages/core/src/dag.ts`).
 3. **Never Leak Secrets Into the Worker:**
-   - Never pass provider keys (`OPENROUTER_API_KEY`, `GITHUB_TOKEN`, `SLACK_BOT_TOKEN`, `FLY_API_TOKEN`, etc.) into `apps/worker` or loosen `sanitizedEnv()` in `apps/worker/src/cli-runner.ts`.
+   - Never pass provider keys (`OPENROUTER_API_KEY`, `GITHUB_TOKEN`, `FLY_API_TOKEN`, etc.) into `apps/worker` or loosen `sanitizedEnv()` in `apps/worker/src/cli-runner.ts`.
    - Never bypass `WorkspaceManager.resolveSafePath()` when reading/writing job workspace files.
 4. **Bounded DAGs & Transactional Checkpoints:**
    - Every generated `ExecutionPlan` must pass `ExecutionPlanSchema` and `validatePlanDag()` (acyclic, bounded by `constraints.maxTasks`).
@@ -120,7 +120,7 @@ bash scripts/dev-local.sh   # Run Worker (:8081) + Control Plane & Web UI (:8080
 
 ## 6. Target Architecture
 
-> **Status: target, not built.** Today the code runs CLI agents only through the worker's `/run-cli` route, has no Local Runner, and tracks dollars instead of quota.
+> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, and parallel tasks. Not built: the Local Runner, agent adapters, quota, handoff, separate repository copies, and time extensions. Today the code runs CLI agents only through the worker's `/run-cli` route and tracks dollars instead of quota.
 
 ### 6.1 Three zones
 
@@ -168,16 +168,48 @@ At setup, Nightshift detects the installed agents, then asks the user for each a
 
 Window lengths are configuration, not constants, because providers differ and change them. The user's daytime use consumes the same quota, so keep a safety margin and treat a limit error as the final authority.
 
-### 6.4 Life of a job
+### 6.4 How the user works with Nightshift
 
-1. **Handoff:** The user delegates a job. Ask any questions now, not during the night.
-2. **Contract:** Fix the goal, limits, allowance, and definition of done.
-3. **Assign:** Select an agent by skill, remaining allowance, and reset time.
-4. **Work:** The agent works in an isolated copy of the repository.
-5. **Limit reached:** Save the changes and a handoff note (goal, done, remaining, failed attempts). Move the task to another agent, or wait for the reset.
-6. **Verify:** The worker Sprite runs the tests. On failure, roll back and retry with the evidence.
-7. **Stage:** Propose the draft PR for approval.
-8. **Brief:** Report results, failures, proof, decisions needed, and quota used by each agent.
+1. **Hand over:** The user tells a connected agent, for example Claude Code or Codex, to use Nightshift for a set of tasks. All connected agents share one Nightshift and one board.
+2. **Prepare:** Nightshift reads the tasks and the code, then asks all its questions together. It checks permissions, logins, and test commands. A task that is not ready is reported now.
+3. **Agree:** The board shows each task with its priority, agent, time limit, and expected quota use. After the user approves it, Nightshift says that they can go to sleep.
+4. **Run:** Nightshift starts background agent runs and selects the tasks without the user.
+5. **Review:** In the morning, the board shows results, proof, and the decisions that the user must make.
+
+**The promise:** No task waits all night for a yes or no. Each task ends as done and tested, or in a review column with a clear reason and saved work. Do not promise that every task will be completed.
+
+### 6.5 The board
+
+| Column | Meaning |
+| :--- | :--- |
+| **Tonight** | Agreed and waiting, in priority order |
+| **Working** | An agent works on it, or its tests run |
+| **Needs more time** | It passed its time limit; the work is saved |
+| **Needs attention** | Finished and tested, but Nightshift made a choice that the user must review |
+| **Needs you** | Stopped **before** an action that is not easy to undo |
+| **Done** | Finished and tested, with no open choice |
+
+When a question appears at night:
+- **Easy to undo:** Take the safest recommended option, finish the task, record the choice and the alternatives, and put the task in **Needs attention**. Never put it in **Done**.
+- **Not easy to undo, or not clear:** Do not take the action. Save the work, put the task in **Needs you**, and start the next task. Examples: delete data, spend money, publish.
+
+### 6.6 Selection and time limits
+
+No task may block the others (no starvation):
+- Select the next task by priority, then by dependencies, remaining quota, and time to the morning. Raise the priority of a task that waits for a long time.
+- Give each task a time limit and a quota limit during preparation.
+- Run tasks in parallel when quota permits. Each task has its own copy of the repository. Keep one place free for short tasks, so that long tasks cannot use all of them.
+- At its limit, a task gets one extension only if it shows progress and no other task needs the place. If not, save it and move it to **Needs more time**.
+- Continue tasks from **Needs more time** only with quota that no waiting task can use.
+
+### 6.7 Life of a task
+
+1. **Assign:** Select an agent by skill, remaining allowance, and reset time.
+2. **Work:** The agent gets only the context for its task and works in an isolated copy of the repository.
+3. **Allowance reached:** Save the changes and a handoff note (goal, done, remaining, failed attempts). Move the task to another agent, or wait for the reset.
+4. **Verify:** The worker Sprite runs the tests, one task at a time. On failure, roll back and retry with the evidence, inside the task limits.
+5. **Stage:** Prepare the draft PR for approval.
+6. **Report:** Put the task in the correct column with its proof, choices, and quota used.
 
 ---
 
@@ -193,12 +225,16 @@ Window lengths are configuration, not constants, because providers differ and ch
 | D4 | Agents run on the user's computer; Sprites do control and verification | Proposed |
 | D5 | One adapter for each agent, starting with Claude Code, Codex, and Antigravity | Proposed |
 | D6 | Focus the first version on one job: fix a repository issue and stage a tested draft PR | Proposed |
-| D7 | Remove the Slack connector; the briefing does not depend on it | Proposed |
+| D7 | Remove the Slack connector; the UI shows only connections that work | Done |
 | D8 | Public view is read-only; every write needs the password | Proposed |
-| D9 | One write task at a time on the worker, because a checkpoint covers the whole Sprite | Proposed |
+| D9 | Tasks run in parallel, each in its own copy of the repository; a rollback uses the full Sprite checkpoint when the task is alone, and only the task folder when other tasks are active | Decided (parallel work); Built (rollback method) |
+| D10 | The user starts Nightshift from a connected agent; the Kanban board is the main screen | Decided |
+| D11 | Easy to undo: take the safest option and use **Needs attention**. Not easy to undo: stop first and use **Needs you** | Decided |
+| D12 | Nightshift selects tasks by priority, and a slow task must not block the others | Decided |
 
 **Open questions**
 - Can each agent run unattended, what usage data does it give, and how does it report a limit?
+- Which time limits, extension length, and number of parallel tasks work well in practice?
 - Do the terms of each plan permit unattended use?
 - How does the Local Runner authenticate to the control Sprite?
 - How do dependencies reach the worker, which has no internet access?
@@ -214,15 +250,15 @@ Remove an item when its fix and regression test land.
 - Keep the details of unfixed security problems out of this file, commit messages, and public issues. Record them in `SECURITY-GAPS.private.md`, which Git ignores.
 
 **Reliability**
-- Rollback restores the whole worker, so it can erase work from parallel tasks.
+- When two steps of one task run at the same time, a retry starts without a rollback, because the steps share one folder.
+- When other tasks are active, a rollback restores only the folder of the failed task. Changes outside that folder stay.
 - Verification passes unreachable URLs, and passes when the live critic call fails (`apps/ctrl/src/verifier.ts`).
-- A job cancelled during planning can return to `RUNNING`.
-- Allow or block patterns with an inner wildcard and a final `/*` never match (for example `/repos/*/contents/*`).
-- `tests/mcp-cli.test.mjs` is unstable: it waits a fixed 900 ms and depends on the network.
+- `tests/mcp-cli.test.mjs` depends on the network, because it checks links.
+- The time limit is checked only between steps, so one long step can pass it.
 
 **Function**
 - Without an LLM key, jobs write prepared sample content. Engineering jobs always "fix" the same sample `src/retry.mjs`.
-- Simulated connector calls are recorded as `APPROVED_EXECUTED`.
+- Simulated connector calls are recorded as `APPROVED_EXECUTED`. The board shows them as simulated.
 - Fixed workflows live in `planner.ts` and `agent-loop.ts`, which conflicts with rule 4.1.
 - CLI runs record a fixed cost of $0.04 instead of real usage.
 
@@ -233,10 +269,11 @@ Remove an item when its fix and regression test land.
 | Phase | Work | Done when |
 | :--- | :--- | :--- |
 | **0. Test the agents** | Check unattended use, usage data, limit messages, and plan terms for each first adapter | The open questions about agents in section 7 have answers |
-| **1. Make it safe** | Fix the safety gaps; remove Slack if D7 is accepted | Each safety gap has a regression test |
+| **1. Make it safe** | Fix the safety gaps | Each safety gap has a regression test |
 | **2. Real work** | Local Runner, first adapter, isolated repository copy, verification on the worker, draft PR | One real issue becomes a tested draft PR |
-| **3. Quota and handoff** | Allowance setup, quota ledger, second adapter, handoff note | A task moves from one agent to another at the allowance and still passes |
-| **4. Reliability** | Fix the reliability and function gaps; update dependencies with known vulnerabilities | `npm test` passes repeatedly with no network |
-| **5. Deploy and demo** | Deploy both Sprites, connect the runner, rehearse | The demo below works from start to finish |
+| **3. The night** | Preparation questions, the six board columns, task selection, time limits, parallel tasks | A slow task and a blocked task do not stop the other tasks |
+| **4. Quota and handoff** | Allowance setup, quota ledger, second adapter, handoff note | A task moves from one agent to another at the allowance and still passes |
+| **5. Reliability** | Fix the reliability and function gaps; update dependencies with known vulnerabilities | `npm test` passes repeatedly with no network |
+| **6. Deploy and demo** | Deploy both Sprites, connect the runner, rehearse | The demo below works from start to finish |
 
-**Hackathon demo:** The user has two agents with an allowance for each and queues three issues. Agent A reaches its allowance during a task and Agent B continues from the handoff note. The worker Sprite runs the tests. The Morning Briefing shows the draft PRs, the proof, and the quota used by each agent.
+**Hackathon demo:** The user hands a set of tasks to Nightshift from Claude Code, answers its questions, and approves the board. During the night, one agent reaches its allowance and the other continues from the handoff note. One slow task moves to **Needs more time**, and the others continue. The worker Sprite runs the tests. In the morning, the board shows tested draft PRs, one choice to review, and one action that waits for approval.

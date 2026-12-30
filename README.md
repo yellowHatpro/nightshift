@@ -1,8 +1,8 @@
 # Nightshift
 
-**Delegate Jobs before bed. Wake up to verified deliverables and one-click approvals.**
+**Hand over tasks before you sleep. Wake up to tested results and a short list of decisions.**
 
-Nightshift is a general-purpose autonomous execution platform built for **Fly.io Hack-mas 2026**. Its core abstraction is a **Job**, not a conversation: a user declares an objective, budget, connector permissions, and approval policy; Nightshift decomposes it into a bounded task DAG, executes work across an isolated **Two-Sprite** architecture on Fly.io Sprites, checkpoints state before write tasks, verifies outputs with deterministic checks + an independent critic, and surfaces everything in a **Morning Briefing**.
+Nightshift is a general-purpose autonomous execution platform built for **Fly.io Hack-mas 2026**. Its core abstraction is a **Job**, not a conversation: a user declares an objective, budget, connector permissions, and approval policy; Nightshift decomposes it into a bounded task DAG, executes work across an isolated **Two-Sprite** architecture on Fly.io Sprites, checkpoints state before write tasks, verifies outputs with deterministic checks + an independent critic, and shows everything on one live **board**.
 
 ---
 
@@ -19,25 +19,48 @@ Nightshift is a general-purpose autonomous execution platform built for **Fly.io
 └────────┬────────────────────┬───────────────────┬──────────────────┬─────────────────┘
          │ Gateway            │ Gateway           │ Gateway          │ HTTPS + X-Nightshift-Key
          ▼                    ▼                   ▼                  ▼
-    OpenRouter             GitHub               Slack        ┌── nightshift-worker (Sprite) ──┐
-   (Managed LLM)     (Draft PRs allowed;      (Staged        │ Zero Connector grants          │
-                      merge hard-blocked)     digests)       │ Strict egress deny-all         │
+    OpenRouter             GitHub           Custom Search    ┌── nightshift-worker (Sprite) ──┐
+   (Managed LLM)     (Draft PRs allowed;      (Optional)     │ Zero Connector grants          │
+                      merge hard-blocked)                    │ Strict egress deny-all         │
                                                              │ Isolated job workspaces        │
                                                              │ Sub-second checkpoints/restore │
                                                              └────────────────────────────────┘
 ```
 
+### The Board
+
+| Column | Meaning |
+| :--- | :--- |
+| **Tonight** | The task waits for you to start the night |
+| **Working** | An agent works on the task, or its checks run |
+| **Needs more time** | The task reached its time limit. The finished steps are saved |
+| **Needs attention** | Nightshift made a choice that you can still change, or a step failed |
+| **Needs you** | Nightshift stopped before an action that is not easy to undo |
+| **Done** | The checks passed, and no choice is open |
+
+Drag any card to any column, and to any place in a column:
+
+- **In Tonight:** The order of the cards is the order in which the tasks run.
+- **To Working:** The task starts, continues, or runs again. If all places are in use, it starts when a place is free.
+- **To Tonight:** The task stops after its current step and waits for the night. The finished steps are kept.
+- **To Done:** You accept the choices of the agent. An unfinished task stops and shows "Marked done by you".
+- **To a "Needs" column:** The task stops and stays there until you move it or continue it.
+
+A move never approves an action outside Nightshift. Use the buttons on the card for that.
+
+Tasks run in parallel by priority. One place is kept for short tasks, and a task that waits moves up, so a slow task does not block the others.
+
 ### One Engine, Three Proof Workflows
 All workflows run on the **same DAG engine** using declarative JSON packs in `capabilities/`:
 1. **Software Engineering (`software-engineer`):** Reproduces a defect, implements a fix, runs real `node --test` verification with automatic checkpoint rollback on failure, and stages a Draft PR.
 2. **Deep Research (`web-researcher` + `technical-analyst`):** Fans out parallel investigation tracks, validates cited HTTPS URLs, produces an executive comparison brief, and indexes takeaways into SQLite FTS5 Shared Memory.
-3. **Content Creation (`content-writer`):** Reads verified Engineering & Research facts from Shared Memory, drafts a launch blog + 5-post `<280`-char social thread in parallel, validates JSON/length constraints, and stages a Slack announcement for 1-click approval.
+3. **Content Creation (`content-writer`):** Reads verified Engineering & Research facts from Shared Memory, drafts a launch blog + 5-post `<280`-char social thread in parallel, and validates JSON and length constraints.
 
 ---
 
 ## Use Naturally Inside Claude Code, Codex & Antigravity (AGY)
 
-Nightshift is **headless-first**: the Web UI is your Kanban tracker & Morning Briefing board, while day-to-day delegation happens in plain English inside whichever coding agent you already use.
+Nightshift is **headless-first**: the Web UI is one Kanban board, while day-to-day delegation happens in plain English inside whichever coding agent you already use.
 
 ### 1. Connect the MCP Server (`apps/mcp`)
 Print the exact config for your machine:
@@ -46,12 +69,14 @@ node apps/cli/dist/index.js setup-mcp
 ```
 Add the printed `nightshift` server to Claude Code, Codex, or Antigravity MCP settings (and optionally install [`skills/nightshift/SKILL.md`](skills/nightshift/SKILL.md)). Then just speak naturally:
 - *"Before I sleep, have Nightshift fix the retry bug and open a draft PR, research cloud sandbox competitors, and draft a launch thread."*
-- *"Show me my Nightshift morning briefing."*
+- *"Start the night."*
+- *"Show me my Nightshift board."*
 - *"Approve the staged Draft PR from Nightshift."*
 
 ### 2. Or Use the CLI (`apps/cli`)
 ```bash
-node apps/cli/dist/index.js run "Fix retry bug and stage a Draft PR" --domain engineering
+node apps/cli/dist/index.js run "Fix retry bug and stage a Draft PR" --domain engineering --hold
+node apps/cli/dist/index.js start
 node apps/cli/dist/index.js board
 node apps/cli/dist/index.js briefing
 node apps/cli/dist/index.js approve <action-id>
@@ -69,7 +94,7 @@ npm test                    # Runs unit + full 3-workflow E2E test suite
 bash scripts/dev-local.sh   # Starts Worker (:8081) + Control Plane & Web UI (:8080)
 ```
 
-Open **http://127.0.0.1:8080** and click **Run 3-workflow batch** or **Run security drill**.
+Open **http://127.0.0.1:8080** and select **Run three sample tasks**. The security drill is in the system dialog (the button with the green dot).
 
 ### Enabling Live LLMs & Connectors Locally (Optional)
 Copy `.env.example` to `.env` and add `OPENROUTER_API_KEY` (or live Fly.io Sprites Connector gateway URLs). Without keys set, Nightshift runs in transparent deterministic local-workspace mode so you can exercise real shell tests, real file artifacts, checkpoint rollbacks, and approvals offline.
@@ -78,7 +103,7 @@ Copy `.env.example` to `.env` and add `OPENROUTER_API_KEY` (or live Fly.io Sprit
 
 ## Deploy to Fly.io Sprites
 
-1. In the Fly.io Dashboard (**Sprites → Connectors**), configure **OpenRouter**, **GitHub**, **Slack**, and optional **Custom Search** connectors restricted to Sprite name prefix `nightshift-ctrl`.
+1. In the Fly.io Dashboard (**Sprites → Connectors**), configure **OpenRouter**, **GitHub**, and optional **Custom Search** connectors restricted to Sprite name prefix `nightshift-ctrl`.
 2. Create the two Sprites:
    ```bash
    sprite create nightshift-ctrl
@@ -92,6 +117,9 @@ Copy `.env.example` to `.env` and add `OPENROUTER_API_KEY` (or live Fly.io Sprit
    ```bash
    bash scripts/deploy-ctrl.sh
    ```
+   The script writes a random `NIGHTSHIFT_PASSWORD` to `.env.ctrl`. The board asks for it. For a public read-only board, set `NIGHTSHIFT_PUBLIC_VIEW=true`. Changes always need the password.
+
+The browser closes its live connection when the page is hidden, so an open tab does not keep the Sprite awake.
 
 ---
 
