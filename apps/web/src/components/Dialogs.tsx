@@ -1,60 +1,54 @@
 import { Fragment, useEffect, useState, type FormEvent } from "react";
-import { api, clearSavedPassword, hasSavedPassword, type ApplyTriageResult, type DrillResult, type Health, type Priority, type TriageSession } from "../api";
+import {
+  api,
+  clearSavedPassword,
+  hasSavedPassword,
+  type ApplyTriageResult,
+  type DrillResult,
+  type Health,
+  type Priority,
+  type TriageSession,
+  type Workspace,
+} from "../api";
 import { Logo } from "../logos";
 import { Modal, minutes, useAction } from "../ui";
 
-export function AddTask(props: { github: boolean; repositories: string[]; onClose: () => void }) {
+/** First-class project onboarding & interactive GitHub issue triage (MCQs). */
+export function ProjectSetup(props: { github: boolean; repositories: string[]; onClose: () => void }) {
   const { github: hasGitHub, repositories, onClose } = props;
-  const task = useAction();
-  const github = useAction();
+  const discover = useAction();
   const apply = useAction();
-  const [added, setAdded] = useState("");
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [repoInput, setRepoInput] = useState("");
+  const [repoLink, setRepoLink] = useState(repositories.length === 1 ? repositories[0]! : "");
   const [useLlm, setUseLlm] = useState(false);
   const [triageSession, setTriageSession] = useState<TriageSession>();
   const [triageAnswers, setTriageAnswers] = useState<Record<string, string[]>>({});
-  const [triageRepoLink, setTriageRepoLink] = useState(repositories.length === 1 ? repositories[0]! : "");
   const [autoApplyLabel, setAutoApplyLabel] = useState(false);
   const [triageSummary, setTriageSummary] = useState<ApplyTriageResult>();
 
-  const addTask = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    const ok = await task.run(() =>
-      api.addTask({
-        title: String(form.get("title")),
-        objective: String(form.get("objective")),
-        priority: form.get("priority") as Priority,
-        timeLimitSec: Number(form.get("limit")),
-        repository: String(form.get("repository") ?? "") || undefined,
-      }),
-    );
-    if (ok) onClose();
-  };
+  useEffect(() => {
+    api.workspaces().then((r) => setWorkspaces(r.workspaces), () => undefined);
+  }, [triageSummary]);
 
-  const addIssues = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const repo = repoInput.trim();
-    void github.run(async () => {
-      const res = await api.addGitHubIssues(repo);
-      setAdded(res.added === 0 ? "No new open issues." : `Added ${res.added} ${res.added === 1 ? "issue" : "issues"}.`);
-    });
-  };
-
-  const startTriage = () => {
-    const repo = repoInput.trim();
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
-    void github.run(async () => {
-      setAdded("");
+  const runTriage = (slug: string, linked?: string) => {
+    const clean = slug.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(clean)) return;
+    void discover.run(async () => {
       setTriageSummary(undefined);
-      const { session } = await api.startGitHubTriage(repo, triageRepoLink || undefined, useLlm);
+      const { session } = await api.startGitHubTriage(clean, (linked ?? repoLink) || undefined, useLlm);
       const defaults: Record<string, string[]> = {};
       for (const q of session.questions) defaults[q.id] = q.defaultOptionIds;
       setTriageAnswers(defaults);
       setAutoApplyLabel(session.autoApplyTriageLabels);
-      setTriageRepoLink(session.repositoryName ?? (repositories.length === 1 ? repositories[0]! : ""));
+      setRepoLink(session.repositoryName ?? (repositories.length === 1 ? repositories[0]! : ""));
       setTriageSession(session);
     });
+  };
+
+  const onStartSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    runTriage(repoInput, repoLink);
   };
 
   const toggleOption = (qId: string, optId: string, kind: "single" | "multi") => {
@@ -74,7 +68,7 @@ export function AddTask(props: { github: boolean; repositories: string[]; onClos
       const res = await api.applyTriage(
         triageSession.id,
         triageAnswers,
-        triageRepoLink || undefined,
+        repoLink || undefined,
         autoApplyLabel,
       );
       setTriageSummary(res);
@@ -82,7 +76,11 @@ export function AddTask(props: { github: boolean; repositories: string[]; onClos
   };
 
   return (
-    <Modal title={triageSession ? `Triage ${triageSession.slug}` : "Add a task"} className={triageSession ? "modal-wide" : undefined} onClose={onClose}>
+    <Modal
+      title={triageSession ? `Triage ${triageSession.slug}` : "Set up projects for Nightshift"}
+      className="modal-wide"
+      onClose={onClose}
+    >
       {triageSession ? (
         <form onSubmit={submitTriage}>
           <p className="muted">
@@ -98,8 +96,8 @@ export function AddTask(props: { github: boolean; repositories: string[]; onClos
             <>
               {repositories.length > 0 && (
                 <label>
-                  Link queued issues to local runner repository
-                  <select value={triageRepoLink} onChange={(e) => setTriageRepoLink(e.target.value)}>
+                  Local runner repository for code changes
+                  <select value={repoLink} onChange={(e) => setRepoLink(e.target.value)}>
                     <option value="">None (run on Sprite)</option>
                     {repositories.map((name) => (
                       <option key={name} value={name}>
@@ -164,102 +162,168 @@ export function AddTask(props: { github: boolean; repositories: string[]; onClos
           <div className="buttons">
             {triageSession.candidates.length > 0 && !triageSummary && (
               <button type="submit" className="button button-primary" disabled={apply.busy}>
-                {apply.busy ? "Applying triage…" : "Apply triage to Tonight"}
+                {apply.busy ? "Applying triage…" : "Add selected work to Tonight"}
               </button>
             )}
             <button type="button" className="button" onClick={() => (triageSummary ? onClose() : setTriageSession(undefined))}>
-              {triageSummary ? "Done" : "Back"}
+              {triageSummary ? "Go to board" : "Back"}
             </button>
           </div>
         </form>
       ) : (
         <>
-          <form onSubmit={addTask}>
-            <label>
-              Title
-              <input name="title" required minLength={2} maxLength={140} autoFocus />
-            </label>
-            <label>
-              What must be done?
-              <textarea name="objective" required minLength={5} maxLength={8000} rows={5} />
-              <small>Write how you know that the task is complete. No one can answer questions at night.</small>
-            </label>
-            {repositories.length > 0 && (
-              <label>
-                Repository
-                <select name="repository" defaultValue={repositories.length === 1 ? repositories[0] : ""}>
-                  <option value="">None</option>
-                  {repositories.map((name) => (
-                    <option key={name}>{name}</option>
-                  ))}
-                </select>
-                <small>The agent on your computer changes a copy of it. The result is a tested branch.</small>
-              </label>
-            )}
-            <div className="row">
-              <label>
-                Priority
-                <select name="priority" defaultValue="normal">
-                  <option value="high">High</option>
-                  <option value="normal">Normal</option>
-                  <option value="low">Low</option>
-                </select>
-              </label>
-              <label>
-                Time limit
-                <select name="limit" defaultValue="1800">
-                  {[15, 30, 60, 120, 240].map((m) => (
-                    <option key={m} value={m * 60}>
-                      {minutes(m * 60)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+          <p className="muted">
+            Attach a GitHub repository to analyze its open issues, answer a few quick questions, and let Nightshift propose tonight&apos;s shift.
+          </p>
+
+          {workspaces.length > 0 && (
+            <div className="triage-q">
+              <b>Connected projects</b>
+              {workspaces.map((ws) => (
+                <div key={ws.id} className="ws-row">
+                  <span>
+                    <Logo name="github" size={14} /> <b>{ws.slug}</b>
+                    {ws.repositoryName && <small> · runner: {ws.repositoryName}</small>}
+                  </span>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={discover.busy || !hasGitHub}
+                    onClick={() => runTriage(ws.slug, ws.repositoryName)}
+                  >
+                    {discover.busy ? "Analyzing…" : "Triage issues"}
+                  </button>
+                </div>
+              ))}
             </div>
-            {task.error && (
-              <p className="error" role="alert">
-                {task.error}
-              </p>
-            )}
-            <button type="submit" className="button button-primary" disabled={task.busy}>
-              Add to tonight
-            </button>
-          </form>
-          {hasGitHub && (
-            <form onSubmit={addIssues} className="divided">
+          )}
+
+          {hasGitHub ? (
+            <form onSubmit={onStartSubmit}>
               <label>
-                Or triage open issues of a GitHub repository
-                <span className="row">
-                  <input
-                    name="repo"
-                    required
-                    value={repoInput}
-                    onChange={(e) => setRepoInput(e.target.value)}
-                    placeholder="owner/name"
-                    pattern="[\w.\-]+\/[\w.\-]+"
-                    title="Use the form owner/name"
-                  />
-                  <button type="button" className="button button-primary" disabled={github.busy || !/^[\w.-]+\/[\w.-]+$/.test(repoInput.trim())} onClick={startTriage}>
-                    <Logo name="github" size={14} /> Triage (MCQs)
-                  </button>
-                  <button type="submit" className="button" disabled={github.busy}>
-                    Add all
-                  </button>
-                </span>
+                GitHub repository
+                <input
+                  name="repo"
+                  required
+                  autoFocus
+                  value={repoInput}
+                  onChange={(e) => setRepoInput(e.target.value)}
+                  placeholder="owner/name (e.g. acme/app)"
+                  pattern="[\w.\-]+\/[\w.\-]+"
+                  title="Use the form owner/name"
+                />
               </label>
+              {repositories.length > 0 && (
+                <label>
+                  Connected local runner repository
+                  <select value={repoLink} onChange={(e) => setRepoLink(e.target.value)}>
+                    <option value="">None (run on Sprite)</option>
+                    {repositories.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                  <small>Your local runner runs OpenCode/Codex/Claude in an isolated branch copy of this folder.</small>
+                </label>
+              )}
               <label className="check-row">
                 <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} />
-                <small>Optional LLM enrichment during triage (uses shift budget when OpenRouter is connected; deterministic local analysis runs either way)</small>
+                <small>Optional LLM enrichment during triage (consumes shift budget when OpenRouter is connected; deterministic local analysis runs either way)</small>
               </label>
-              {(github.error || added) && (
-                <p className={github.error ? "error" : "muted"} role="status">
-                  {github.error || added}
+              {discover.error && (
+                <p className="error" role="alert">
+                  {discover.error}
                 </p>
               )}
+              <button type="submit" className="button button-primary" disabled={discover.busy || !/^[\w.-]+\/[\w.-]+$/.test(repoInput.trim())}>
+                <Logo name="github" size={14} /> {discover.busy ? "Analyzing issues…" : "Analyze & triage issues"}
+              </button>
             </form>
+          ) : (
+            <p className="muted">
+              Connect the GitHub Sprites Connector on your control Sprite to discover and triage GitHub repository issues automatically.
+            </p>
           )}
         </>
       )}
+    </Modal>
+  );
+}
+
+/** Manual single-task creation modal (opened from the sidebar's Create task button or shortcut N). */
+export function AddTask(props: { repositories: string[]; onClose: () => void }) {
+  const { repositories, onClose } = props;
+  const task = useAction();
+
+  const addTask = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const ok = await task.run(() =>
+      api.addTask({
+        title: String(form.get("title")),
+        objective: String(form.get("objective")),
+        priority: form.get("priority") as Priority,
+        timeLimitSec: Number(form.get("limit")),
+        repository: String(form.get("repository") ?? "") || undefined,
+      }),
+    );
+    if (ok) onClose();
+  };
+
+  return (
+    <Modal title="Create task" onClose={onClose}>
+      <form onSubmit={addTask}>
+        <label>
+          Title
+          <input name="title" required minLength={2} maxLength={140} autoFocus />
+        </label>
+        <label>
+          What must be done?
+          <textarea name="objective" required minLength={5} maxLength={8000} rows={5} />
+          <small>Write how you know that the task is complete. No one can answer questions at night.</small>
+        </label>
+        {repositories.length > 0 && (
+          <label>
+            Repository
+            <select name="repository" defaultValue={repositories.length === 1 ? repositories[0] : ""}>
+              <option value="">None</option>
+              {repositories.map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+            <small>The agent on your computer changes a copy of it. The result is a tested branch.</small>
+          </label>
+        )}
+        <div className="row">
+          <label>
+            Priority
+            <select name="priority" defaultValue="normal">
+              <option value="high">High</option>
+              <option value="normal">Normal</option>
+              <option value="low">Low</option>
+            </select>
+          </label>
+          <label>
+            Time limit
+            <select name="limit" defaultValue="1800">
+              {[15, 30, 60, 120, 240].map((m) => (
+                <option key={m} value={m * 60}>
+                  {minutes(m * 60)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {task.error && (
+          <p className="error" role="alert">
+            {task.error}
+          </p>
+        )}
+        <button type="submit" className="button button-primary" disabled={task.busy}>
+          Add to tonight
+        </button>
+      </form>
     </Modal>
   );
 }

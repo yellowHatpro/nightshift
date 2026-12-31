@@ -250,6 +250,7 @@ export interface NewTask {
 export const api = {
   board: () => request<Board>("GET", "/api/board"),
   health: () => request<Health>("GET", "/api/health"),
+  workspaces: () => request<{ workspaces: Workspace[] }>("GET", "/api/workspaces"),
   files: () => request<{ artifacts: Array<Artifact & { jobTitle: string }> }>("GET", "/api/artifacts"),
   memories: () => request<{ memories: MemoryRecord[] }>("GET", "/api/memories"),
   job: (id: string) => request<JobDetail>("GET", `/api/jobs/${id}`),

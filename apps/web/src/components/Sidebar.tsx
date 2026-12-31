@@ -1,4 +1,4 @@
-import { BookText, Bot, ChevronDown, FileText, PanelLeft, Play, Search, Settings2, SquareKanban } from "lucide-react";
+import { BookText, Bot, ChevronDown, FileText, FolderGit2, PanelLeft, Play, Plus, Search, Settings2, SquareKanban } from "lucide-react";
 import { useState } from "react";
 import { api, type Board, type BoardCard, type BoardColumn, type Health } from "../api";
 import { cardsIn, COLUMNS, duration, MOD, Sign, signOf, SourceMark, startsNext, useAction, workedMs } from "../ui";
@@ -24,6 +24,8 @@ interface SidebarProps {
   onSearch: () => void;
   onPage: (page: Page) => void;
   onOpen: (id: string) => void;
+  onProjects: () => void;
+  onCreateTask: () => void;
   onSystem: () => void;
 }
 
@@ -55,6 +57,15 @@ export function Sidebar(props: SidebarProps) {
           return cards.length > 0 && <Group key={key} column={key} cards={cards} {...props} />;
         })}
         {board?.cards.length === 0 && <p className="side-empty">Your tasks come here.</p>}
+      </div>
+
+      <div className="side-actions">
+        <button type="button" className="item" onClick={props.onProjects}>
+          <FolderGit2 size={14} /> Projects &amp; triage
+        </button>
+        <button type="button" className="item" onClick={props.onCreateTask}>
+          <Plus size={14} /> Create task <kbd>N</kbd>
+        </button>
       </div>
 
       <button type="button" className="side-foot" onClick={props.onSystem}>

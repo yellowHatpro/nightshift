@@ -88,6 +88,7 @@ kbd { margin-left: auto; font: inherit; font-size: 12px; color: var(--text-3); }
 .group h2 [aria-expanded="false"] svg { transform: rotate(-90deg); }
 .group .group-working { color: var(--yellow); }
 .group .group-needs_you { color: var(--red); }
+.side-actions { flex: none; display: grid; gap: 2px; padding: 6px 0 6px 6px; border-top: 1px solid var(--line); }
 .side-foot { flex: none; display: flex; align-items: center; gap: 9px; height: 36px; padding: 0 8px 0 15px; border-top: 1px solid var(--line); color: var(--text-2); }
 .side-foot span { flex: 1; }
 .side-foot svg { color: var(--text-3); }
@@ -331,6 +332,8 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 .triage-q legend { padding: 0 4px; color: var(--text); font-weight: 500; }
 .check-row { display: flex !important; align-items: flex-start; gap: 8px; color: var(--text-2); }
 .check-row input { width: auto !important; min-height: 0 !important; margin-top: 3px; flex: none; }
+.ws-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
+.ws-row > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal-body { display: grid; gap: 14px; padding: 0 16px 16px; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; height: 44px; margin: 0 -8px -6px 0; }
 form { display: grid; gap: 12px; }

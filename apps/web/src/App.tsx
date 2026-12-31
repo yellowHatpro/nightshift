@@ -1,8 +1,8 @@
-import { Columns3, List, PanelLeft, Play, Plus, Settings2, SquareChartGantt, X } from "lucide-react";
+import { Columns3, FolderGit2, List, PanelLeft, Play, Plus, Settings2, SquareChartGantt, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
 import { api, onPasswordNeeded, watchBoard, type Board, type BoardCard, type BoardColumn } from "./api";
 import { Agents } from "./components/Agents";
-import { AddTask, PasswordDialog, SystemStatus, useHealth } from "./components/Dialogs";
+import { AddTask, PasswordDialog, ProjectSetup, SystemStatus, useHealth } from "./components/Dialogs";
 import { Kanban } from "./components/Kanban";
 import { Palette, type Command } from "./components/Palette";
 import { PAGES, Sidebar, type Page } from "./components/Sidebar";
@@ -39,7 +39,7 @@ export function App() {
   const [message, setMessage] = useState("");
   const [version, setVersion] = useState(0);
   const [now, setNow] = useState(Date.now());
-  const [dialog, setDialog] = useState<"add" | "status" | "palette" | null>(null);
+  const [dialog, setDialog] = useState<"projects" | "add" | "status" | "palette" | null>(null);
   const [password, setPassword] = useState<{ wasWrong: boolean; done: (p: string) => void; stop: () => void }>();
 
   const [page, setPage] = useState<Page>("tasks");
@@ -173,7 +173,8 @@ export function App() {
 
   const current = PAGES.find((p) => p.key === page)!;
   const commands = (): Command[] => [
-    { id: "add", label: "Add a task", hint: "N", icon: <Plus size={14} />, run: () => setDialog("add") },
+    { id: "projects", label: "Set up / triage a project", icon: <FolderGit2 size={14} />, run: () => setDialog("projects") },
+    { id: "add", label: "Create task", hint: "N", icon: <Plus size={14} />, run: () => setDialog("add") },
     ...(board?.ready ? [{ id: "start", label: "Start the night", icon: <Play size={14} />, run: () => void api.startNight().catch((e: Error) => setProblem(e.message)) }] : []),
     ...all.map((c) => ({ id: c.id, label: c.title, hint: COLUMNS.find((k) => k.key === c.column)!.title, icon: <SourceMark name={c.source} />, run: () => openTask(c.id) })),
     ...VIEWS.map(({ key, label, icon: Icon }) => ({ id: key, label: `Go to ${label}`, icon: <Icon size={14} />, run: () => openView(key) })),
@@ -197,6 +198,8 @@ export function App() {
               onSearch={() => setDialog("palette")}
               onPage={openPage}
               onOpen={openTask}
+              onProjects={() => setDialog("projects")}
+              onCreateTask={() => setDialog("add")}
               onSystem={() => setDialog("status")}
             />
           </aside>
@@ -261,7 +264,13 @@ export function App() {
               )}
             </>
           ) : all.length === 0 ? (
-            !board ? !problem && <p className="empty">Loading the board…</p> : <FirstTask onAdd={() => setDialog("add")} />
+            !board ? !problem && <p className="empty">Loading the board…</p> : (
+              <FirstTask
+                repositories={board.repositories}
+                onProjects={() => setDialog("projects")}
+                onCreateTask={() => setDialog("add")}
+              />
+            )
           ) : (
             <>
               <header className="pane-head">
@@ -300,7 +309,14 @@ export function App() {
         </p>
       )}
       {dialog === "palette" && <Palette commands={commands()} onClose={() => setDialog(null)} />}
-      {dialog === "add" && <AddTask repositories={board?.repositories ?? []} github={Boolean(health?.connectors.some((c) => c.connector === "github" && c.mode !== "simulated"))} onClose={() => setDialog(null)} />}
+      {dialog === "projects" && (
+        <ProjectSetup
+          repositories={board?.repositories ?? []}
+          github={Boolean(health?.connectors.some((c) => c.connector === "github" && c.mode !== "simulated"))}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "add" && <AddTask repositories={board?.repositories ?? []} onClose={() => setDialog(null)} />}
       {dialog === "status" && <SystemStatus health={health} repositories={board?.repositories ?? []} onClose={() => setDialog(null)} />}
       {password && <PasswordDialog wasWrong={password.wasWrong} onSubmit={password.done} onClose={password.stop} />}
     </div>
@@ -398,18 +414,26 @@ function Morning({ cards, now }: { cards: BoardCard[]; now: number }) {
   );
 }
 
-function FirstTask({ onAdd }: { onAdd: () => void }) {
+function FirstTask(props: { repositories: string[]; onProjects: () => void; onCreateTask: () => void }) {
+  const { repositories, onProjects, onCreateTask } = props;
   const { busy, error, run } = useAction();
   return (
     <div className="first">
-      <h1>What must be done tonight?</h1>
+      <h1>Set up your projects for tonight</h1>
       <p>
-        Tell your coding agent: <b>Use Nightshift to do these tasks tonight.</b>
+        Attach a GitHub repository and Nightshift will analyze open issues, ask a few quick questions, and propose tonight&apos;s work for you.
       </p>
-      <p>Your agent asks its questions now, then puts the tasks here.</p>
+      {repositories.length > 0 && (
+        <p className="muted">
+          Connected local runner: <b>{repositories.join(", ")}</b>
+        </p>
+      )}
       <div className="buttons">
-        <button type="button" className="button button-primary" onClick={onAdd}>
-          Add a task
+        <button type="button" className="button button-primary" onClick={onProjects}>
+          Set up a project
+        </button>
+        <button type="button" className="button" onClick={onCreateTask}>
+          Create task
         </button>
         <button type="button" className="button" disabled={busy} onClick={() => run(api.runSamples)}>
           Run sample tasks
