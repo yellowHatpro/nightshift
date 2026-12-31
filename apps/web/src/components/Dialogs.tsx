@@ -14,13 +14,20 @@ import { Logo } from "../logos";
 import { Modal, minutes, useAction } from "../ui";
 
 /** First-class project onboarding & interactive GitHub issue triage (MCQs). */
-export function ProjectSetup(props: { github: boolean; repositories: string[]; onClose: () => void }) {
-  const { github: hasGitHub, repositories, onClose } = props;
+export function ProjectSetup(props: {
+  github: boolean;
+  repositories: string[];
+  initialRepo?: string;
+  initialLink?: string;
+  onWorkspacesChanged?: (selectedSlug?: string) => void;
+  onClose: () => void;
+}) {
+  const { github: hasGitHub, repositories, initialRepo, initialLink, onWorkspacesChanged, onClose } = props;
   const discover = useAction();
   const apply = useAction();
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [repoInput, setRepoInput] = useState("");
-  const [repoLink, setRepoLink] = useState(repositories.length === 1 ? repositories[0]! : "");
+  const [repoInput, setRepoInput] = useState(initialRepo ?? "");
+  const [repoLink, setRepoLink] = useState(initialLink ?? (repositories.length === 1 ? repositories[0]! : ""));
   const [useLlm, setUseLlm] = useState(false);
   const [triageSession, setTriageSession] = useState<TriageSession>();
   const [triageAnswers, setTriageAnswers] = useState<Record<string, string[]>>({});
@@ -43,8 +50,15 @@ export function ProjectSetup(props: { github: boolean; repositories: string[]; o
       setAutoApplyLabel(session.autoApplyTriageLabels);
       setRepoLink(session.repositoryName ?? (repositories.length === 1 ? repositories[0]! : ""));
       setTriageSession(session);
+      onWorkspacesChanged?.(session.slug);
     });
   };
+
+  useEffect(() => {
+    if (initialRepo && hasGitHub && /^[\w.-]+\/[\w.-]+$/.test(initialRepo.trim())) {
+      runTriage(initialRepo, initialLink);
+    }
+  }, [initialRepo]);
 
   const onStartSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -72,6 +86,7 @@ export function ProjectSetup(props: { github: boolean; repositories: string[]; o
         autoApplyLabel,
       );
       setTriageSummary(res);
+      onWorkspacesChanged?.(res.workspace.slug);
     });
   };
 
@@ -252,8 +267,8 @@ export function ProjectSetup(props: { github: boolean; repositories: string[]; o
 }
 
 /** Manual single-task creation modal (opened from the sidebar's Create task button or shortcut N). */
-export function AddTask(props: { repositories: string[]; onClose: () => void }) {
-  const { repositories, onClose } = props;
+export function AddTask(props: { repositories: string[]; defaultRepository?: string; onClose: () => void }) {
+  const { repositories, defaultRepository, onClose } = props;
   const task = useAction();
 
   const addTask = async (e: FormEvent<HTMLFormElement>) => {
@@ -286,7 +301,7 @@ export function AddTask(props: { repositories: string[]; onClose: () => void }) 
         {repositories.length > 0 && (
           <label>
             Repository
-            <select name="repository" defaultValue={repositories.length === 1 ? repositories[0] : ""}>
+            <select name="repository" defaultValue={defaultRepository ?? (repositories.length === 1 ? repositories[0] : "")}>
               <option value="">None</option>
               {repositories.map((name) => (
                 <option key={name}>{name}</option>

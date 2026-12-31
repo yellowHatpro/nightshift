@@ -48,6 +48,7 @@ export interface BoardCard {
   source: string;
   domain?: string;
   repository?: string;
+  workspace?: string;
   /** The agent that works in the repository. */
   agent?: string;
   changes?: ChangeSet;
@@ -251,6 +252,11 @@ export const api = {
   board: () => request<Board>("GET", "/api/board"),
   health: () => request<Health>("GET", "/api/health"),
   workspaces: () => request<{ workspaces: Workspace[] }>("GET", "/api/workspaces"),
+  updateWorkspacePolicy: (id: string, policy: Partial<Workspace["policy"]>, repositoryName?: string) =>
+    request<{ workspace: Workspace }>("PATCH", `/api/workspaces/${encodeURIComponent(id)}/policy`, {
+      policy,
+      repositoryName,
+    }),
   files: () => request<{ artifacts: Array<Artifact & { jobTitle: string }> }>("GET", "/api/artifacts"),
   memories: () => request<{ memories: MemoryRecord[] }>("GET", "/api/memories"),
   job: (id: string) => request<JobDetail>("GET", `/api/jobs/${id}`),

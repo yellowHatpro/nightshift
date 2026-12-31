@@ -2,10 +2,12 @@ import { BookText, Bot, ChevronDown, FileText, FolderGit2, PanelLeft, Play, Plus
 import { useState } from "react";
 import { api, type Board, type BoardCard, type BoardColumn, type Health } from "../api";
 import { cardsIn, COLUMNS, duration, MOD, Sign, signOf, SourceMark, startsNext, useAction, workedMs } from "../ui";
+import { ProjectSwitcher, type ProjectItem } from "./ProjectSwitcher";
 
-export type Page = "tasks" | "agents" | "files" | "memory";
+export type Page = "tasks" | "projects" | "agents" | "files" | "memory";
 export const PAGES = [
   { key: "tasks", label: "Board", icon: SquareKanban },
+  { key: "projects", label: "Projects", icon: FolderGit2 },
   { key: "agents", label: "Agents", icon: Bot },
   { key: "files", label: "Files", icon: FileText },
   { key: "memory", label: "Memory", icon: BookText },
@@ -16,21 +18,27 @@ const GROUPS: BoardColumn[] = ["needs_you", "attention", "working", "tonight", "
 
 interface SidebarProps {
   board?: Board;
+  cards: BoardCard[];
+  projects: ProjectItem[];
+  selectedProjectKey: string;
   health?: Health;
   now: number;
   page?: Page;
   openId?: string;
   onHide: () => void;
   onSearch: () => void;
+  onSelectProject: (key: string) => void;
   onPage: (page: Page) => void;
   onOpen: (id: string) => void;
-  onProjects: () => void;
   onCreateTask: () => void;
   onSystem: () => void;
 }
 
 export function Sidebar(props: SidebarProps) {
-  const { board, health } = props;
+  const { board, cards, projects, selectedProjectKey, health } = props;
+  const totalCards = board?.cards.length ?? 0;
+  const doneCards = board?.cards.filter((c) => c.status === "COMPLETED").length ?? 0;
+
   return (
     <>
       <div className="side-head">
@@ -39,6 +47,16 @@ export function Sidebar(props: SidebarProps) {
           <PanelLeft size={15} />
         </button>
       </div>
+
+      <ProjectSwitcher
+        projects={projects}
+        selectedKey={selectedProjectKey}
+        totalCards={totalCards}
+        doneCards={doneCards}
+        onSelect={props.onSelectProject}
+        onAllProjects={() => props.onPage("projects")}
+      />
+
       <button type="button" className="search" onClick={props.onSearch}>
         <Search size={14} /> Search or run <kbd>{MOD}K</kbd>
       </button>
@@ -53,17 +71,14 @@ export function Sidebar(props: SidebarProps) {
 
       <div className="side-tasks">
         {GROUPS.map((key) => {
-          const cards = cardsIn(key, board?.cards ?? []);
-          return cards.length > 0 && <Group key={key} column={key} cards={cards} {...props} />;
+          const groupCards = cardsIn(key, cards);
+          return groupCards.length > 0 && <Group key={key} column={key} groupCards={groupCards} {...props} />;
         })}
-        {board?.cards.length === 0 && <p className="side-empty">Your tasks come here.</p>}
+        {cards.length === 0 && <p className="side-empty">Your tasks come here.</p>}
       </div>
 
       <div className="side-actions">
-        <button type="button" className="item" onClick={props.onProjects}>
-          <FolderGit2 size={14} /> Projects &amp; triage
-        </button>
-        <button type="button" className="item" onClick={props.onCreateTask}>
+        <button type="button" className="item side-create" onClick={props.onCreateTask}>
           <Plus size={14} /> Create task <kbd>N</kbd>
         </button>
       </div>
@@ -79,14 +94,14 @@ export function Sidebar(props: SidebarProps) {
   );
 }
 
-function Group({ column, cards, now, openId, onOpen }: SidebarProps & { column: BoardColumn; cards: BoardCard[] }) {
+function Group({ column, groupCards, now, openId, onOpen }: SidebarProps & { column: BoardColumn; groupCards: BoardCard[] }) {
   const [open, setOpen] = useState(true);
   const start = useAction();
   return (
     <section className="group">
       <h2 className={`group-${column}`}>
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {COLUMNS.find((c) => c.key === column)!.title} <span>{cards.length}</span>
+          {COLUMNS.find((c) => c.key === column)!.title} <span>{groupCards.length}</span>
           <ChevronDown size={12} />
         </button>
         {column === "tonight" && (
@@ -96,7 +111,7 @@ function Group({ column, cards, now, openId, onOpen }: SidebarProps & { column: 
         )}
       </h2>
       {open &&
-        cards.map((c) => (
+        groupCards.map((c) => (
           <button key={c.id} type="button" className="item" title={c.title} aria-current={openId === c.id ? "page" : undefined} onClick={() => onOpen(c.id)}>
             <SourceMark name={c.source} />
             <span className="item-text">

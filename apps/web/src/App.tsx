@@ -1,13 +1,16 @@
 import { Columns3, FolderGit2, List, PanelLeft, Play, Plus, Settings2, SquareChartGantt, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
-import { api, onPasswordNeeded, watchBoard, type Board, type BoardCard, type BoardColumn } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
+import { api, onPasswordNeeded, watchBoard, type Board, type BoardCard, type BoardColumn, type Workspace } from "./api";
 import { Agents } from "./components/Agents";
 import { AddTask, PasswordDialog, ProjectSetup, SystemStatus, useHealth } from "./components/Dialogs";
 import { Kanban } from "./components/Kanban";
 import { Palette, type Command } from "./components/Palette";
+import { ProjectsPage } from "./components/Projects";
+import { deriveProjects, matchesProject, ProjectBadge, type ProjectItem } from "./components/ProjectSwitcher";
 import { PAGES, Sidebar, type Page } from "./components/Sidebar";
 import { TaskDetail } from "./components/TaskDetail";
 import { Files, ListView, Memory, Timeline } from "./components/Views";
+import { Logo } from "./logos";
 import { COLUMNS, duration, MOD, Sign, signOf, SourceMark, Spinner, useAction, workedMs } from "./ui";
 
 type View = "board" | "list" | "timeline";
@@ -34,6 +37,9 @@ function useSidebar() {
 
 export function App() {
   const [board, setBoard] = useState<Board>();
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [selectedProjectKey, setSelectedProjectKey] = useState(() => localStorage.getItem("nightshift-project") ?? "");
+  const [triageTarget, setTriageTarget] = useState<{ repo?: string; link?: string }>();
   const [problem, setProblem] = useState("");
   // A short message about the last drop.
   const [message, setMessage] = useState("");
@@ -52,16 +58,25 @@ export function App() {
   const side = useSidebar();
   const health = useHealth(dialog === "status");
 
+  const reloadWorkspaces = useCallback(() => {
+    api.workspaces().then((r) => setWorkspaces(r.workspaces), () => undefined);
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
       setBoard(await api.board());
+      reloadWorkspaces();
       setProblem("");
       setNow(Date.now());
       setVersion((v) => v + 1);
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [reloadWorkspaces]);
+
+  useEffect(() => {
+    localStorage.setItem("nightshift-project", selectedProjectKey);
+  }, [selectedProjectKey]);
 
   useEffect(() => {
     onPasswordNeeded(
@@ -127,11 +142,34 @@ export function App() {
   }, [message]);
 
   const all = board?.cards ?? [];
-  const cards = source ? all.filter((c) => c.source === source) : all;
-  const sources = [...new Set(all.map((c) => c.source))];
+  const projects = useMemo(
+    () => deriveProjects(workspaces, board?.repositories ?? [], all),
+    [workspaces, board?.repositories, all],
+  );
+  const activeProject = projects.find((p) => p.key === selectedProjectKey);
+  const projectCards = useMemo(
+    () => (activeProject ? all.filter((c) => matchesProject(c, activeProject)) : all),
+    [all, activeProject],
+  );
+  const cards = source ? projectCards.filter((c) => c.source === source) : projectCards;
+  const sources = [...new Set(projectCards.map((c) => c.source))];
   const openCard = all.find((c) => c.id === openId);
   const openTabs = tabs.flatMap((id) => all.find((c) => c.id === id) ?? []);
   const hideOnPhone = () => isNarrow() && side.setShown(false);
+  const hasGitHub = Boolean(health?.connectors.some((c) => c.connector === "github" && c.mode !== "simulated"));
+
+  const openTriage = (repo?: string, link?: string) => {
+    setTriageTarget({ repo, link });
+    setDialog("projects");
+  };
+
+  const selectProject = (key: string) => {
+    setSelectedProjectKey(key);
+    setSource("");
+    setPage("tasks");
+    setOpenId(undefined);
+    hideOnPhone();
+  };
 
   const openTask = (id: string) => {
     setTabs((t) => (t.includes(id) ? t : [...t, id]));
@@ -173,7 +211,7 @@ export function App() {
 
   const current = PAGES.find((p) => p.key === page)!;
   const commands = (): Command[] => [
-    { id: "projects", label: "Set up / triage a project", icon: <FolderGit2 size={14} />, run: () => setDialog("projects") },
+    { id: "projects", label: "Set up / triage a project", icon: <FolderGit2 size={14} />, run: () => openTriage(activeProject?.slug, activeProject?.repositoryName) },
     { id: "add", label: "Create task", hint: "N", icon: <Plus size={14} />, run: () => setDialog("add") },
     ...(board?.ready ? [{ id: "start", label: "Start the night", icon: <Play size={14} />, run: () => void api.startNight().catch((e: Error) => setProblem(e.message)) }] : []),
     ...all.map((c) => ({ id: c.id, label: c.title, hint: COLUMNS.find((k) => k.key === c.column)!.title, icon: <SourceMark name={c.source} />, run: () => openTask(c.id) })),
@@ -190,15 +228,18 @@ export function App() {
           <aside className="sidebar" style={{ width: side.width }} aria-label="Sidebar">
             <Sidebar
               board={board}
+              cards={projectCards}
+              projects={projects}
+              selectedProjectKey={activeProject?.key ?? ""}
               health={health}
               now={now}
               page={openCard ? undefined : page}
               openId={openCard?.id}
               onHide={() => side.setShown(false)}
               onSearch={() => setDialog("palette")}
+              onSelectProject={selectProject}
               onPage={openPage}
               onOpen={openTask}
-              onProjects={() => setDialog("projects")}
               onCreateTask={() => setDialog("add")}
               onSystem={() => setDialog("status")}
             />
@@ -253,9 +294,20 @@ export function App() {
             <>
               <header className="pane-head">
                 <h1>{current.label}</h1>
-                {page !== "agents" && <input type="search" className="find push" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />}
+                {page !== "agents" && page !== "projects" && (
+                  <input type="search" className="find push" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />
+                )}
               </header>
-              {page === "agents" ? (
+              {page === "projects" ? (
+                <ProjectsPage
+                  projects={projects}
+                  repositories={board?.repositories ?? []}
+                  github={hasGitHub}
+                  onSelectProject={selectProject}
+                  onTriageRepo={openTriage}
+                  onWorkspacesChanged={reloadWorkspaces}
+                />
+              ) : page === "agents" ? (
                 <Agents agents={board?.agents} />
               ) : page === "files" ? (
                 <Files version={version} query={query} onOpen={openTask} />
@@ -263,11 +315,13 @@ export function App() {
                 <Memory version={version} query={query} />
               )}
             </>
-          ) : all.length === 0 ? (
+          ) : projectCards.length === 0 ? (
             !board ? !problem && <p className="empty">Loading the board…</p> : (
               <FirstTask
+                project={activeProject}
                 repositories={board.repositories}
-                onProjects={() => setDialog("projects")}
+                github={hasGitHub}
+                onProjects={() => openTriage(activeProject?.slug, activeProject?.repositoryName)}
                 onCreateTask={() => setDialog("add")}
               />
             )
@@ -281,8 +335,17 @@ export function App() {
                     </button>
                   ))}
                 </div>
+                {activeProject?.slug && hasGitHub && (
+                  <button
+                    type="button"
+                    className="button push"
+                    onClick={() => openTriage(activeProject.slug, activeProject.repositoryName)}
+                  >
+                    <Logo name="github" size={14} /> Triage issues
+                  </button>
+                )}
                 {sources.length > 1 && (
-                  <select className="quiet push" aria-label="Added by" value={source} onChange={(e) => setSource(e.target.value)}>
+                  <select className={`quiet ${activeProject?.slug && hasGitHub ? "" : "push"}`} aria-label="Added by" value={source} onChange={(e) => setSource(e.target.value)}>
                     <option value="">Added by anyone</option>
                     {sources.map((s) => (
                       <option key={s}>{s}</option>
@@ -312,11 +375,26 @@ export function App() {
       {dialog === "projects" && (
         <ProjectSetup
           repositories={board?.repositories ?? []}
-          github={Boolean(health?.connectors.some((c) => c.connector === "github" && c.mode !== "simulated"))}
+          github={hasGitHub}
+          initialRepo={triageTarget?.repo}
+          initialLink={triageTarget?.link}
+          onWorkspacesChanged={(slug) => {
+            reloadWorkspaces();
+            if (slug) setSelectedProjectKey(slug);
+          }}
+          onClose={() => {
+            setDialog(null);
+            setTriageTarget(undefined);
+          }}
+        />
+      )}
+      {dialog === "add" && (
+        <AddTask
+          repositories={board?.repositories ?? []}
+          defaultRepository={activeProject?.repositoryName}
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog === "add" && <AddTask repositories={board?.repositories ?? []} onClose={() => setDialog(null)} />}
       {dialog === "status" && <SystemStatus health={health} repositories={board?.repositories ?? []} onClose={() => setDialog(null)} />}
       {password && <PasswordDialog wasWrong={password.wasWrong} onSubmit={password.done} onClose={password.stop} />}
     </div>
@@ -414,9 +492,40 @@ function Morning({ cards, now }: { cards: BoardCard[]; now: number }) {
   );
 }
 
-function FirstTask(props: { repositories: string[]; onProjects: () => void; onCreateTask: () => void }) {
-  const { repositories, onProjects, onCreateTask } = props;
+function FirstTask(props: {
+  project?: ProjectItem;
+  repositories: string[];
+  github: boolean;
+  onProjects: () => void;
+  onCreateTask: () => void;
+}) {
+  const { project, repositories, github, onProjects, onCreateTask } = props;
   const { busy, error, run } = useAction();
+
+  if (project) {
+    return (
+      <div className="first">
+        <ProjectBadge seed={project.key} size={44} />
+        <h1>{project.label}</h1>
+        <p>
+          {project.slug
+            ? `No tasks queued for ${project.slug} yet. Let Nightshift analyze its open issues and ask a few quick questions.`
+            : `Local runner connected for ${project.label}. Link its GitHub repository to triage open issues, or create a task directly.`}
+        </p>
+        <div className="buttons">
+          {github && (
+            <button type="button" className="button button-primary" onClick={onProjects}>
+              <Logo name="github" size={14} /> {project.slug ? "Triage open issues" : "Link GitHub & triage"}
+            </button>
+          )}
+          <button type="button" className={github ? "button" : "button button-primary"} onClick={onCreateTask}>
+            Create task
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="first">
       <h1>Set up your projects for tonight</h1>
@@ -431,9 +540,6 @@ function FirstTask(props: { repositories: string[]; onProjects: () => void; onCr
       <div className="buttons">
         <button type="button" className="button button-primary" onClick={onProjects}>
           Set up a project
-        </button>
-        <button type="button" className="button" onClick={onCreateTask}>
-          Create task
         </button>
         <button type="button" className="button" disabled={busy} onClick={() => run(api.runSamples)}>
           Run sample tasks
