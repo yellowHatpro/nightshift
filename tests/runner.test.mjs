@@ -552,3 +552,17 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 });
+
+test("runner setup refreshes the board when offered folders change, even for paused agents", () => {
+  const db = new NightshiftDB(":memory:");
+  const limits = { paused: () => ({ why: "limit" }) };
+  const broker = new RunnerBroker(limits, 60000, 55000, db);
+  const changes = [];
+  db.events.on("change", () => changes.push(broker.repositories()));
+  const poll = { runnerId: "runner-1", agents: ["Pi"], repositories: ["app"], onGitHub: [], runs: [] };
+  broker.poll(poll);
+  broker.poll(poll);
+  broker.poll({ ...poll, repositories: ["app", "docs"] });
+  broker.poll({ ...poll, repositories: ["docs", "app"] });
+  assert.deepEqual(changes, [["app"], ["app", "docs"]]);
+});

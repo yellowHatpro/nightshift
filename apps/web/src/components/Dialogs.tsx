@@ -9,6 +9,7 @@ import {
   type Priority,
   type TriageSession,
 } from "../api";
+import { RunnerSetup } from "./RunnerSetup";
 import { Logo } from "../logos";
 import { Modal, minutes, useAction } from "../ui";
 
@@ -121,9 +122,9 @@ export function ProjectSetup(props: {
             <>
               {repositories.length > 0 && (
                 <label>
-                  Local runner repository for code changes
+                  Local folder for code changes
                   <select value={repoLink} onChange={(e) => setRepoLink(e.target.value)}>
-                    <option value="">None (run on Sprite)</option>
+                    <option value="">No local code changes</option>
                     {repositories.map((name) => (
                       <option key={name} value={name}>
                         {name}
@@ -131,6 +132,14 @@ export function ProjectSetup(props: {
                     ))}
                   </select>
                 </label>
+              )}
+
+              {!repoLink && !triageSummary && (
+                <details className="runner-help">
+                  <summary>Want agents to change code? Connect your computer</summary>
+                  <RunnerSetup slug={triageSession.slug} />
+                  <p role="status">{repositories.length ? "Select the connected folder above before adding tasks." : "Waiting for a connected folder…"}</p>
+                </details>
               )}
 
               {triageSession.questions.map((q) => {
@@ -232,9 +241,9 @@ export function ProjectSetup(props: {
               </div>
               {repositories.length > 0 && (
                 <label>
-                  Connected local runner repository
+                  Connected folder for code changes
                   <select value={repoLink} onChange={(e) => setRepoLink(e.target.value)}>
-                    <option value="">None (run on Sprite)</option>
+                    <option value="">No local code changes</option>
                     {repositories.map((name) => (
                       <option key={name} value={name}>
                         {name}

@@ -1,3 +1,4 @@
+import { RunnerSetup } from "./RunnerSetup";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type AgentState, type Allowance, type GovernanceSummary } from "../api";
 import { clock, SourceMark, tokens, useAction } from "../ui";
@@ -27,9 +28,6 @@ export function Agents({ agents }: { agents?: AgentState[] }) {
   const [gov, setGov] = useState<GovernanceSummary>();
   const [editingPolicy, setEditingPolicy] = useState(false);
   const savePolicy = useAction();
-  const [copyText, setCopyText] = useState("Copy");
-  const snippet = `nightshift login --url ${window.location.origin} && nightshift runner`;
-
   const reloadGov = () => {
     api.governance().then(setGov, () => undefined);
   };
@@ -58,19 +56,8 @@ export function Agents({ agents }: { agents?: AgentState[] }) {
   return (
     <div className="agents">
       <section className="agent">
-        <header>
-          <h2>Connect a local runner</h2>
-          <button className="button push" onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(snippet);
-              setCopyText("Copied");
-            } catch {
-              setCopyText("Select and copy manually");
-            }
-          }}>{copyText}</button>
-        </header>
-        <p>Run this in a trusted repository. Add <code>--agent</code> and an agent name to limit which plan the runner uses.</p>
-        <code className="runner-snippet">{snippet}</code>
+        <h2>Connect a local runner</h2>
+        <RunnerSetup />
         {!agents.length && <small className="muted">Waiting for a runner with Claude Code, Codex, OpenCode or Pi.</small>}
       </section>
       {gov && (

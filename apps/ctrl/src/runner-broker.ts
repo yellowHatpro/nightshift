@@ -37,13 +37,14 @@ export class RunnerBroker {
   private readonly readyHandlers: Array<() => void> = [];
   private recoveredHandler?: (jobId: string, result: RunResult) => void;
   private ready = "";
+  private offeredFolders = "";
 
   /** A runner that is silent for `lostAfterMs` counts as stopped. */
   constructor(
     private readonly limits: AgentLimits,
     private readonly lostAfterMs = 60_000,
     private readonly answerMs = 55_000,
-    private readonly db?: Pick<NightshiftDB, "saveActiveRun" | "takeActiveRun" | "deleteActiveRun" | "deleteActiveRunsForJob">,
+    private readonly db?: Pick<NightshiftDB, "events" | "saveActiveRun" | "takeActiveRun" | "deleteActiveRun" | "deleteActiveRunsForJob">,
     private readonly idlePollMs = 3_000,
     private readonly governor?: ResourceGovernor,
   ) {
@@ -226,7 +227,14 @@ export class RunnerBroker {
   }
 
   private checkReady(): void {
-    const now = this.repositories().filter((r) => this.canRun(r)).join("\n");
+    const folders = this.repositories();
+    const offered = folders.join("\n");
+    // A paused agent can still offer a folder during setup.
+    if (offered !== this.offeredFolders) {
+      this.offeredFolders = offered;
+      this.db?.events.emit("change");
+    }
+    const now = folders.filter((r) => this.canRun(r)).join("\n");
     if (now === this.ready) return;
     this.ready = now;
     for (const handler of this.readyHandlers) handler();

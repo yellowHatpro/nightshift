@@ -1,6 +1,9 @@
+import { useState } from "react";
+import { Laptop } from "lucide-react";
+import { RunnerSetup } from "./RunnerSetup";
 import { api } from "../api";
 import { Logo } from "../logos";
-import { useAction } from "../ui";
+import { Modal, useAction } from "../ui";
 import { ProjectBadge, type ProjectItem } from "./ProjectSwitcher";
 
 interface ProjectsPageProps {
@@ -16,6 +19,15 @@ interface ProjectsPageProps {
 export function ProjectsPage(props: ProjectsPageProps) {
   const { projects, repositories, github, onSelectProject, onTriageRepo, onWorkspacesChanged } = props;
   const toggleAction = useAction();
+  const [setupKey, setSetupKey] = useState<string>();
+  const setup = projects.find((p) => p.key === setupKey);
+
+  const link = async (project: ProjectItem, name: string) => {
+    const ws = project.workspace;
+    if (!ws) return;
+    await api.updateWorkspacePolicy(ws.id, {}, name || null);
+    onWorkspacesChanged();
+  };
 
   const toggleAutoLabel = (project: ProjectItem) => {
     if (!project.workspace) return;
@@ -52,7 +64,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
                 </div>
                 <span className="state push">
                   <i className={`sign ${p.runnerConnected ? "sign-done" : "sign-tonight"}`} />
-                  {p.runnerConnected ? "Runner live" : "No runner"}
+                  {p.runnerConnected ? "Connected" : p.repositoryName ? "Offline" : "GitHub only"}
                 </span>
               </header>
 
@@ -60,21 +72,30 @@ export function ProjectsPage(props: ProjectsPageProps) {
                 {p.tonight} tonight · {p.working} working · {p.verifiedTasks} verified
               </div>
               {p.workspace && (
-                <label className="project-link">
-                  Local runner
-                  <select value={p.repositoryName ?? ""} disabled={toggleAction.busy}
-                    onChange={(e) => {
-                      const name = e.target.value;
-                      void toggleAction.run(async () => {
-                        await api.updateWorkspacePolicy(p.workspace!.id, {}, name || null);
-                        onWorkspacesChanged();
-                      });
-                    }}>
-                    <option value="">Unlinked</option>
-                    {p.repositoryName && !p.runnerConnected && <option value={p.repositoryName}>{p.repositoryName} (offline)</option>}
-                    {repositories.map((name) => <option key={name}>{name}</option>)}
-                  </select>
-                </label>
+                <div className="project-connection">
+                  {p.runnerConnected ? (
+                    <label className="project-link">
+                      Local folder
+                      <select value={p.repositoryName} disabled={toggleAction.busy}
+                        onChange={(e) => {
+                          const name = e.target.value;
+                          void toggleAction.run(() => link(p, name));
+                        }}>
+                        <option value="">Disconnect folder</option>
+                        {repositories.map((name) => <option key={name}>{name}</option>)}
+                      </select>
+                    </label>
+                  ) : (
+                    <>
+                      <p>{p.repositoryName
+                        ? <>Restart the runner in <strong>{p.repositoryName}</strong> to resume code changes.</>
+                        : "You can triage issues now. Connect your computer to let agents edit and test code."}</p>
+                      <button className="button" onClick={() => setSetupKey(p.key)}>
+                        <Laptop size={14} /> {p.repositoryName ? "Reconnect computer" : "Connect computer"}
+                      </button>
+                    </>
+                  )}
+                </div>
               )}
 
               {p.workspace && (
@@ -134,6 +155,55 @@ export function ProjectsPage(props: ProjectsPageProps) {
           ))}
         </div>
       )}
+      {setup && (
+        <ConnectComputer project={setup} repositories={repositories}
+          onLink={(name) => link(setup, name)} onClose={() => setSetupKey(undefined)} />
+      )}
     </div>
+  );
+}
+
+function ConnectComputer({ project, repositories, onLink, onClose }: {
+  project: ProjectItem;
+  repositories: string[];
+  onLink: (name: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [choice, setChoice] = useState<string>();
+  const action = useAction();
+  const selected = choice ?? (repositories.includes(project.label) ? project.label : "");
+  const save = async (name: string) => {
+    if (await action.run(() => onLink(name))) onClose();
+  };
+
+  return (
+    <Modal title={`Connect ${project.label} to your computer`} onClose={onClose} className="modal-wide">
+      {project.runnerConnected ? (
+        <p role="status">Connected to <strong>{project.repositoryName}</strong>. You can close this window.</p>
+      ) : (
+        <>
+          <RunnerSetup slug={project.slug} />
+          <div className="runner-link">
+            {repositories.length ? (
+              <>
+                <label>Choose the folder for {project.slug}
+                  <select value={repositories.includes(selected) ? selected : ""} onChange={(e) => setChoice(e.target.value)}>
+                    <option value="">Select a connected folder</option>
+                    {repositories.map((name) => <option key={name}>{name}</option>)}
+                  </select>
+                </label>
+                <p>Check that the folder belongs to this repository. Linking applies to new tasks only.</p>
+                <button className="button button-primary" disabled={!repositories.includes(selected) || action.busy}
+                  onClick={() => save(selected)}>Link folder</button>
+              </>
+            ) : (
+              <p role="status">Waiting for the runner… Your folder will appear here automatically.</p>
+            )}
+            {project.repositoryName && <button className="button" disabled={action.busy} onClick={() => save("")}>Disconnect folder</button>}
+            {action.error && <p role="alert" className="error">{action.error}</p>}
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }
