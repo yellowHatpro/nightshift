@@ -1,25 +1,49 @@
 import type {
+  AcceptanceStatus,
+  AccountingPhase,
   Artifact,
   BoardColumn,
   ChangeSet,
   Choice,
+  EffectiveAllowance,
   Job,
   JobEvent,
+  JobFeedback,
   MemoryRecord,
   Priority,
   PullRequest,
+  ReservePolicy,
+  ResourceReservation,
   StagedAction,
   TaskNode,
+  TriageSession,
   VerificationReport,
+  Workspace,
 } from "@nightshift/core";
 
-export type { Artifact, BoardColumn, ChangeSet, Choice, MemoryRecord, Priority, StagedAction };
+export type {
+  AcceptanceStatus,
+  Artifact,
+  BoardColumn,
+  ChangeSet,
+  Choice,
+  EffectiveAllowance,
+  JobFeedback,
+  MemoryRecord,
+  Priority,
+  ReservePolicy,
+  StagedAction,
+  TriageSession,
+  Workspace,
+};
 
 export interface BoardCard {
   id: string;
   title: string;
   column: BoardColumn;
   status: Job["status"];
+  acceptance: AcceptanceStatus;
+  revision: number;
   priority: Priority;
   source: string;
   domain?: string;
@@ -53,17 +77,45 @@ export interface BoardCard {
 export interface Allowance {
   fiveHours?: number;
   week?: number;
+  daytimeReservePct?: number;
+  gracefulHeadroomPct?: number;
+  morningCutoff?: string;
 }
 
 export interface AgentState {
   name: string;
   connected: boolean;
-  paused?: { why: "limit" | "allowance"; until: string };
+  paused?: { why: "limit" | "allowance" | "cutoff"; until: string };
   needsAccess: boolean;
   allowance: Allowance;
+  effectiveAllowance: { fiveHours?: EffectiveAllowance; week?: EffectiveAllowance };
+  daytimeReservePct: number;
+  gracefulHeadroomPct: number;
+  morningCutoff?: string;
   used: { fiveHours: number; week: number };
+  reservedEstimatedTokens: number;
+  usageSource: "reported";
   costUsd: number;
   tasks: number;
+}
+
+export interface GovernanceSummary {
+  policy: ReservePolicy;
+  morningCutoffStatus: { blocked: boolean; reason?: string; resumesAt?: string };
+  visibilityNotice: string;
+  activeReservations: ResourceReservation[];
+  phaseUsage24h: Record<AccountingPhase, { reportedTokens: number; estimatedTokens: number; costUsd: number }>;
+  totalShiftCost24hUsd: number;
+  agents: AgentState[];
+}
+
+export interface ApplyTriageResult {
+  session: TriageSession;
+  workspace: Workspace;
+  queuedJobs: Array<{ id: string; title: string; issueNumber: string; repository?: string }>;
+  stagedActions: Array<{ id: string; title: string; endpoint: string }>;
+  autoAppliedLabels: Array<{ issueNumber: string; label: string; ok: boolean; status: number }>;
+  deferredCount: number;
 }
 
 export interface AgentUse {
@@ -91,6 +143,7 @@ export interface JobDetail {
   artifacts: Artifact[];
   stagedActions: StagedAction[];
   verifications: VerificationReport[];
+  feedback: JobFeedback[];
   events: JobEvent[];
 }
 
@@ -174,6 +227,22 @@ export const api = {
       constraints: { maxDurationSec: timeLimitSec },
     }),
   addGitHubIssues: (repo: string) => request<{ added: number }>("POST", "/api/import/github", { repo }),
+  startGitHubTriage: (repo: string, repositoryName?: string, useLlm = false) =>
+    request<{ session: TriageSession }>("POST", "/api/triage/github", { repo, repositoryName, useLlm }),
+  applyTriage: (
+    sessionId: string,
+    answers: Record<string, string[]>,
+    repositoryName?: string,
+    autoApplyTriageLabels?: boolean,
+  ) =>
+    request<ApplyTriageResult>("POST", `/api/triage/${encodeURIComponent(sessionId)}/apply`, {
+      answers,
+      repositoryName,
+      autoApplyTriageLabels,
+    }),
+  governance: () => request<GovernanceSummary>("GET", "/api/governance"),
+  updateReservePolicy: (policy: Partial<ReservePolicy> & { morningCutoff?: string | null; maxShiftCostUsd?: number | null }) =>
+    request<{ policy: ReservePolicy }>("PUT", "/api/governance/policy", policy),
   startNight: () => request("POST", "/api/night/start"),
   runSamples: () => request("POST", "/api/demo/run-nightshift-batch"),
   setPriority: (id: string, priority: Priority) => request("PATCH", `/api/jobs/${id}`, { priority }),
@@ -184,6 +253,8 @@ export const api = {
   cancelJob: (id: string) => request("POST", `/api/jobs/${id}/cancel`),
   reviewChoice: (id: string, choiceId: string, decision: "keep" | "change", instead?: string) =>
     request("POST", `/api/jobs/${id}/choices/${choiceId}`, { decision, instead }),
+  reviewJob: (id: string, decision: "accept" | "request_changes", comment?: string, addedCriteria?: string[]) =>
+    request("POST", `/api/jobs/${id}/review`, { decision, comment, addedCriteria, hold: true }),
   decideAction: (id: string, decision: "approve" | "reject") => request("POST", `/api/staged-actions/${id}/${decision}`),
   openPullRequest: (id: string) => request("POST", `/api/jobs/${id}/pull-request`),
   setAllowance: (agent: string, allowance: Allowance) => request("PUT", `/api/agents/${encodeURIComponent(agent)}/allowance`, allowance),

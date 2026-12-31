@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { PullRequest, PullRequestOrder, PullRequestResult, RunRequest, RunResult, RunnerOrders, RunnerPoll } from "@nightshift/core";
 import type { AgentLimits, AgentState } from "./agent-limits.js";
 import type { NightshiftDB } from "./db.js";
+import type { ResourceGovernor } from "./resource-governor.js";
 
 export type Progress = RunnerPoll["runs"][number];
 
@@ -44,6 +45,7 @@ export class RunnerBroker {
     private readonly answerMs = 55_000,
     private readonly db?: Pick<NightshiftDB, "saveActiveRun" | "takeActiveRun" | "deleteActiveRun" | "deleteActiveRunsForJob">,
     private readonly idlePollMs = 3_000,
+    private readonly governor?: ResourceGovernor,
   ) {
     setInterval(() => {
       this.dropLostRunners();
@@ -118,11 +120,30 @@ export class RunnerBroker {
 
     const paused = agents.flatMap((agent) => {
       const state = this.pausedState(agent);
-      return state ? [{ agent, why: state.why }] : [];
+      if (!state) return [];
+      // Map morning cutoff onto "allowance" on the wire so the Local Runner halts cleanly without schema breaks.
+      return [{ agent, why: state.why === "limit" ? ("limit" as const) : ("allowance" as const) }];
     });
     const start: RunRequest[] = [];
+    const primaryAgent = agents.find((a) => !this.pausedState(a));
     for (const run of this.runs.values()) {
       if (run.runnerId || !repositories.includes(run.request.repository)) continue;
+      if (this.governor && primaryAgent) {
+        const eff = this.governor.effectiveWindowsFor(primaryAgent);
+        const cap = eff.fiveHours?.usableMax ?? eff.week?.usableMax;
+        const estimatedTokens = cap !== undefined ? Math.min(500, Math.max(100, Math.floor(cap * 0.1))) : 500;
+        const check = this.governor.tryReserve(
+          {
+            jobId: run.request.jobId,
+            agent: primaryAgent,
+            phase: "execution",
+            estimatedTokens,
+            estimatedCostUsd: 0,
+          },
+          this.tokensInProgress(primaryAgent),
+        );
+        if (!check.allowed) continue;
+      }
       run.runnerId = runnerId;
       this.db?.saveActiveRun(run.request.id, run.request.jobId, runnerId);
       start.push(run.request);
@@ -144,6 +165,7 @@ export class RunnerBroker {
     if (run) this.db?.deleteActiveRun(id);
     const jobId = run?.request.jobId ?? this.stopped.get(id) ?? persistedJobId;
     if (!jobId) return false;
+    this.governor?.releaseForJob(jobId, "RECONCILED");
     this.limits.record(id, jobId, result.usage);
     this.stopped.delete(id);
     this.runs.delete(id);
@@ -183,7 +205,8 @@ export class RunnerBroker {
   }
 
   private pausedState(agent: string): AgentState["paused"] {
-    return this.limits.paused(agent, this.tokensInProgress(agent));
+    const reserved = this.governor?.reservedTokensFor(agent) ?? 0;
+    return this.limits.paused(agent, this.tokensInProgress(agent) + reserved);
   }
 
   private tokensInProgress(agent: string): number {
@@ -211,6 +234,7 @@ export class RunnerBroker {
 
   private fail(id: string, message: string): void {
     const run = this.runs.get(id);
+    if (run) this.governor?.releaseForJob(run.request.jobId, "RELEASED");
     this.runs.delete(id);
     run?.reject(new Error(message));
   }

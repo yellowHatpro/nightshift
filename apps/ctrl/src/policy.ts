@@ -6,6 +6,8 @@ export interface MorningBriefing {
   generatedAt: string;
   headline: {
     completedJobs: number;
+    acceptedJobs: number;
+    pendingReviewJobs: number;
     runningJobs: number;
     needsAttentionJobs: number;
     pendingDecisions: number;
@@ -148,6 +150,8 @@ export class PolicyAndBriefingService {
       generatedAt: new Date().toISOString(),
       headline: {
         completedJobs: completedBriefs.length,
+        acceptedJobs: completedBriefs.filter((b) => b.job.acceptance === "ACCEPTED").length,
+        pendingReviewJobs: completedBriefs.filter((b) => b.job.acceptance !== "ACCEPTED").length,
         runningJobs: jobs.filter((j) => j.status === "RUNNING" || j.status === "PLANNING" || j.status === "QUEUED")
           .length,
         needsAttentionJobs: attentionItems.length,

@@ -2,6 +2,7 @@ import {
   boardColumn,
   compareWaiting,
   isEasyToUndo,
+  type AcceptanceStatus,
   type BoardColumn,
   type ChangeSet,
   type Choice,
@@ -18,6 +19,8 @@ export interface BoardCard {
   title: string;
   column: BoardColumn;
   status: Job["status"];
+  acceptance: AcceptanceStatus;
+  revision: number;
   priority: Priority;
   source: string;
   domain?: string;
@@ -133,6 +136,8 @@ export function buildBoard(
       title: job.title,
       column,
       status: job.status,
+      acceptance: job.acceptance,
+      revision: job.revision,
       priority: job.priority,
       source: job.source ?? job.trigger.webhookSource ?? (job.trigger.type === "cron" ? "Schedule" : "Nightshift"),
       domain: job.domainHint,

@@ -127,7 +127,7 @@ bash scripts/dev-local.sh   # Run Worker (:8081) + Control Plane & Web UI (:8080
 
 ## 6. Target Architecture
 
-> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, the adapters for Claude Code, Codex, OpenCode, and Pi, reported usage, allowances, handoff between agents, draft PRs from a tested branch, and an optional second test run on the worker Sprite. Not built: the Antigravity adapter, estimates of quota before the work, the morning reserve, and time extensions.
+> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, the adapters for Claude Code, Codex, OpenCode, and Pi, reported usage, allowances, handoff between agents, draft PRs from a tested branch, an optional second test run on the worker Sprite, **Milestone 1** (separate verification vs. human `acceptance`, persistent `revision` counter, `job_feedback` history, `POST /api/jobs/:id/review`, `nightshift_review_job` MCP tool), **Milestone 2** (interactive GitHub issue triage MCQs, deterministic local analyzer + fingerprint cache + optional budget-gated LLM enrichment, per-workspace `autoApplyTriageLabels` opt-in for `nightshift-triaged`, `POST /api/triage/github` & `/apply`, `nightshift_triage_github` / `nightshift_apply_triage` MCP tools), and **Milestone 3** (deterministic `ResourceGovernor`, default 20% daytime reserve + 5% checkpoint headroom, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and phase-level reported vs. estimated accounting). Not built: scoped feedback memory curation (M4), local repo health discovery & ETag issue sync (M5), the Antigravity adapter, and time extensions.
 
 ### 6.1 Three zones
 
@@ -250,6 +250,10 @@ No task may block the others (no starvation):
 | D13 | The Local Runner uses the Nightshift password. The user selects the repositories and the commands on their own computer | Built |
 | D14 | A push and a draft PR use the user's own GitHub login, on the user's computer, and only after the user asks for them | Built |
 | D15 | A task that waits for an agent limit stays in **Tonight** and continues without the user | Built |
+| D16 | Verification (`status = COMPLETED`) is distinct from human acceptance (`acceptance = PENDING_REVIEW` → `ACCEPTED` or `CHANGES_REQUESTED` with `revision += 1` preserving job identity across shifts); verified tasks remain in **Done** with a **Verified · Pending review** badge and never auto-close GitHub issues | Built (Milestone 1) |
+| D17 | Interactive GitHub issue triage stages `nightshift-triaged` label writes for 1-click approval by default; an optional per-workspace toggle (`autoApplyTriageLabels`, off by default) permits auto-applying ONLY that reversible label and never authorizes comments, closures, edits, or issue creation | Built (Milestone 2) |
+| D18 | Triage analysis runs deterministically locally first (with content-fingerprint caching and $0 cost), with optional LLM enrichment gated by the shift resource budget | Built (Milestone 2) |
+| D19 | Deterministic `ResourceGovernor` enforces a configurable 20% daytime reserve + 5% checkpoint/reporting headroom by default, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and explicit `reported` vs `estimated` accounting without assuming outside-Nightshift visibility | Built (Milestone 3) |
 
 **Open questions**
 - Can each agent run unattended, what usage data does it give, and how does it report a limit?
@@ -264,7 +268,7 @@ No task may block the others (no starvation):
 Remove an item when its fix and regression test land.
 
 **Safety**
-- The deployment on real Sprites is not tested yet. Until it is, do not connect live GitHub credentials to it.
+- Two-Sprite deployment on Fly.io (`nightshift-ctrl` + egress-denied `nightshift-worker` with baseline checkpoint `v1` and GitHub Sprites Connector) is verified live. Keep live write permissions minimal and stage external mutations by default.
 - Keep the details of unfixed security problems out of this file, commit messages, and public issues. Record them in `SECURITY-GAPS.private.md`, which Git ignores.
 
 **Reliability**

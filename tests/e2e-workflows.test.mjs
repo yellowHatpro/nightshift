@@ -46,9 +46,11 @@ test("End-to-end Nightshift engine executes 3 distinct workflows, checkpoint rol
     stdio: "pipe",
   });
 
+  const prevDataDir = process.env.NIGHTSHIFT_DATA_DIR;
   try {
     await waitForWorker(workerUrl, workerKey);
 
+    process.env.NIGHTSHIFT_DATA_DIR = path.join(tmpDir, "data");
     const cfg = loadConfig(process.cwd());
     const db = new NightshiftDB(path.join(tmpDir, "nightshift.db"));
     const capabilities = new CapabilityRegistry(path.join(process.cwd(), "capabilities"));
@@ -133,6 +135,8 @@ test("End-to-end Nightshift engine executes 3 distinct workflows, checkpoint rol
     // 5. Morning Briefing & 1-click StagedAction Approval
     const briefing = policy.buildMorningBriefing();
     assert.equal(briefing.headline.completedJobs, 3);
+    assert.equal(briefing.headline.pendingReviewJobs, 3);
+    assert.equal(briefing.headline.acceptedJobs, 0);
     assert.equal(briefing.headline.pendingDecisions, 1); // Draft PR
 
     const approvedPr = await policy.decideStagedAction(engActions[0].id, "approve");
@@ -143,6 +147,8 @@ test("End-to-end Nightshift engine executes 3 distinct workflows, checkpoint rol
 
     db.close();
   } finally {
+    if (prevDataDir === undefined) delete process.env.NIGHTSHIFT_DATA_DIR;
+    else process.env.NIGHTSHIFT_DATA_DIR = prevDataDir;
     workerProc.kill("SIGTERM");
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

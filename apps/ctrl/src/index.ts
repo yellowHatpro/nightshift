@@ -10,9 +10,11 @@ import { NightshiftDB } from "./db.js";
 import { DagPlanner } from "./planner.js";
 import { PolicyAndBriefingService } from "./policy.js";
 import { RepositoryJobs } from "./repository-job.js";
+import { ResourceGovernor } from "./resource-governor.js";
 import { RunnerBroker } from "./runner-broker.js";
 import { JobScheduler } from "./scheduler.js";
 import { isRunningOnSprite } from "./sprite-task.js";
+import { TriageService } from "./triage.js";
 import { TaskVerifier } from "./verifier.js";
 import { WorkerClient } from "./worker-client.js";
 
@@ -25,16 +27,20 @@ const planner = new DagPlanner(connectors);
 const executor = new TaskExecutor(db, worker, connectors);
 const verifier = new TaskVerifier(worker, connectors);
 const onSprite = isRunningOnSprite();
+const limits = new AgentLimits(db);
+const governor = new ResourceGovernor(db, limits);
 const broker = new RunnerBroker(
-  new AgentLimits(db),
+  limits,
   onSprite ? 150_000 : 60_000,
   55_000,
   db,
   onSprite ? 45_000 : 3_000,
+  governor,
 );
 const repositoryJobs = new RepositoryJobs(db, broker, worker, connectors);
-const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker, config.maxParallel, repositoryJobs);
+const scheduler = new JobScheduler(db, capabilities, planner, executor, verifier, worker, config.maxParallel, repositoryJobs, governor);
 const policy = new PolicyAndBriefingService(db, connectors);
+const triage = new TriageService(db, connectors, scheduler, governor, () => broker.repositories());
 
 scheduler.recoverInterruptedJobs();
 scheduler.startCronLoop(60_000);
@@ -49,6 +55,8 @@ const app = createApiApp({
   worker,
   broker,
   repositoryJobs,
+  governor,
+  triage,
 });
 
 serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {

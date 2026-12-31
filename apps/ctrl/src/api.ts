@@ -1,12 +1,30 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { BOARD_COLUMNS, CreateJobInputSchema, PrioritySchema, PullRequestResultSchema, RunResultSchema, RunnerPollSchema, jobBranch, type ConnectorGrant, type Job, type JobEvent } from "@nightshift/core";
+import {
+  ApplyTriageInputSchema,
+  BOARD_COLUMNS,
+  CreateJobInputSchema,
+  CutoffTimeSchema,
+  PrioritySchema,
+  PullRequestResultSchema,
+  ReservePolicySchema,
+  ReviewJobInputSchema,
+  RunResultSchema,
+  RunnerPollSchema,
+  StartGitHubTriageInputSchema,
+  WorkspacePolicySchema,
+  jobBranch,
+  type ConnectorGrant,
+  type Job,
+  type JobEvent,
+} from "@nightshift/core";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { AgentLimits } from "./agent-limits.js";
 import { buildBoard, canOpenPr } from "./board.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftConfig } from "./config.js";
@@ -14,9 +32,11 @@ import type { ConnectorGateway } from "./connectors/index.js";
 import type { NightshiftDB } from "./db.js";
 import type { PolicyAndBriefingService } from "./policy.js";
 import type { RepositoryJobs } from "./repository-job.js";
+import { ResourceGovernor } from "./resource-governor.js";
 import type { RunnerBroker } from "./runner-broker.js";
 import type { JobScheduler } from "./scheduler.js";
 import { isRunningOnSprite } from "./sprite-task.js";
+import { TriageService } from "./triage.js";
 import type { WorkerClient } from "./worker-client.js";
 
 export interface ApiDeps {
@@ -29,6 +49,8 @@ export interface ApiDeps {
   worker: WorkerClient;
   broker: RunnerBroker;
   repositoryJobs: RepositoryJobs;
+  governor?: ResourceGovernor;
+  triage?: TriageService;
 }
 
 interface Issue {
@@ -51,10 +73,22 @@ const issueTask = (repo: string, issue: Issue) => ({
   context: issue.html_url,
   domainHint: "engineering",
   source: "GitHub",
+  externalRef: {
+    provider: "github",
+    workspace: repo,
+    externalId: String(issue.number),
+    url: issue.html_url,
+  },
 });
 
 const TokensSchema = z.number().int().min(1000).max(1_000_000_000).nullish();
-const AllowanceSchema = z.object({ fiveHours: TokensSchema, week: TokensSchema });
+const AllowanceSchema = z.object({
+  fiveHours: TokensSchema,
+  week: TokensSchema,
+  daytimeReservePct: z.number().min(0).max(80).nullish(),
+  gracefulHeadroomPct: z.number().min(0).max(25).nullish(),
+  morningCutoff: z.union([CutoffTimeSchema, z.literal("")]).nullish(),
+});
 
 const pullRequestBody = (job: Job): string =>
   [
@@ -83,6 +117,8 @@ const MIME: Record<string, string> = {
 
 export function createApiApp(deps: ApiDeps): Hono {
   const { config, db, capabilities, connectors, scheduler, policy, worker, broker, repositoryJobs } = deps;
+  const governor = deps.governor ?? new ResourceGovernor(db, new AgentLimits(db));
+  const triage = deps.triage ?? new TriageService(db, connectors, scheduler, governor, () => broker.repositories());
   const app = new Hono();
 
   const sameSecret = (given: string, expected: string): boolean => {
@@ -243,15 +279,112 @@ export function createApiApp(deps: ApiDeps): Hono {
     return c.json({ ok: true });
   });
 
-  // Sets how many tokens an agent can use. Null removes the allowance.
+  // Sets how many tokens an agent can use, plus optional per-agent reserve & morning cutoff overrides.
   app.put("/api/agents/:name/allowance", async (c) => {
     const name = c.req.param("name");
     if (!broker.agents().some((a) => a.name === name)) return c.json({ error: "Nightshift does not know this agent" }, 404);
     const allowance = AllowanceSchema.safeParse(await c.req.json());
     if (!allowance.success) return c.json({ error: "Enter a number of tokens from 1,000 to 1,000,000,000" }, 400);
-    const { fiveHours, week } = allowance.data;
-    db.updateAgent(name, { allowance: { fiveHours: fiveHours ?? undefined, week: week ?? undefined } });
+    const { fiveHours, week, daytimeReservePct, gracefulHeadroomPct, morningCutoff } = allowance.data;
+    const prev = db.getAgent(name).allowance;
+    db.updateAgent(name, {
+      allowance: {
+        fiveHours: fiveHours === null ? undefined : (fiveHours ?? prev.fiveHours),
+        week: week === null ? undefined : (week ?? prev.week),
+        daytimeReservePct: daytimeReservePct === null ? undefined : (daytimeReservePct ?? prev.daytimeReservePct),
+        gracefulHeadroomPct: gracefulHeadroomPct === null ? undefined : (gracefulHeadroomPct ?? prev.gracefulHeadroomPct),
+        morningCutoff:
+          morningCutoff === null || morningCutoff === "" ? undefined : (morningCutoff ?? prev.morningCutoff),
+      },
+    });
     return c.json({ agent: broker.agents().find((a) => a.name === name) });
+  });
+
+  // Deterministic resource governance & shift daytime reserve configuration (Milestone 3).
+  app.get("/api/governance", (c) => {
+    const connected = broker.agents().filter((a) => a.connected).map((a) => a.name);
+    return c.json(governor.summary(connected, () => 0));
+  });
+
+  app.put("/api/governance/policy", async (c) => {
+    const parsed = ReservePolicySchema.partial()
+      .extend({ morningCutoff: z.union([CutoffTimeSchema, z.literal("")]).nullish(), maxShiftCostUsd: z.number().positive().max(200).nullish() })
+      .safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: "Invalid reserve policy", details: parsed.error.flatten() }, 400);
+    const { morningCutoff, maxShiftCostUsd, ...rest } = parsed.data;
+    const current = governor.getPolicy();
+    const next = {
+      ...current,
+      ...rest,
+      morningCutoff: morningCutoff === null || morningCutoff === "" ? undefined : (morningCutoff ?? current.morningCutoff),
+      maxShiftCostUsd: maxShiftCostUsd === null ? undefined : (maxShiftCostUsd ?? current.maxShiftCostUsd),
+    };
+    db.saveReservePolicy(next);
+    return c.json({ policy: governor.getPolicy() });
+  });
+
+  app.put("/api/governance/providers/:provider", async (c) => {
+    const provider = c.req.param("provider").trim().slice(0, 60);
+    const parsed = ReservePolicySchema.partial()
+      .extend({ morningCutoff: z.union([CutoffTimeSchema, z.literal("")]).nullish(), maxShiftCostUsd: z.number().positive().max(200).nullish() })
+      .safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: "Invalid provider reserve policy", details: parsed.error.flatten() }, 400);
+    const { morningCutoff, maxShiftCostUsd, ...rest } = parsed.data;
+    const policyOut = governor.updateProviderReserve(provider, {
+      ...rest,
+      ...(morningCutoff !== undefined ? { morningCutoff: morningCutoff === null || morningCutoff === "" ? undefined : morningCutoff } : {}),
+      ...(maxShiftCostUsd !== undefined ? { maxShiftCostUsd: maxShiftCostUsd === null ? undefined : maxShiftCostUsd } : {}),
+    });
+    return c.json({ provider, policy: policyOut });
+  });
+
+  // Workspaces & Interactive Pre-Shift Triage (Milestone 2).
+  app.get("/api/workspaces", (c) => c.json({ workspaces: db.listWorkspaces() }));
+
+  app.patch("/api/workspaces/:id/policy", async (c) => {
+    const ws = db.getWorkspace(c.req.param("id"));
+    if (!ws) return c.json({ error: "Workspace not found" }, 404);
+    const body = (await c.req.json()) as { policy?: unknown; repositoryName?: unknown };
+    const parsedPolicy = WorkspacePolicySchema.partial().safeParse(body.policy ?? body);
+    if (!parsedPolicy.success) return c.json({ error: "Invalid workspace policy", details: parsedPolicy.error.flatten() }, 400);
+    const saved = db.upsertWorkspace({
+      ...ws,
+      repositoryName: typeof body.repositoryName === "string" && body.repositoryName ? body.repositoryName : ws.repositoryName,
+      policy: { ...ws.policy, ...parsedPolicy.data },
+      updatedAt: new Date().toISOString(),
+    });
+    return c.json({ workspace: saved });
+  });
+
+  app.post("/api/triage/github", async (c) => {
+    const parsed = StartGitHubTriageInputSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: "Enter the repository as owner/name", details: parsed.error.flatten() }, 400);
+    try {
+      const session = await triage.startGitHubTriage(parsed.data);
+      return c.json({ session }, 201);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = msg.includes("Set up the GitHub") ? 409 : 502;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  app.get("/api/triage/:id", (c) => {
+    const session = db.getTriageSession(c.req.param("id"));
+    if (!session) return c.json({ error: "Triage session not found" }, 404);
+    return c.json({ session });
+  });
+
+  app.post("/api/triage/:id/apply", async (c) => {
+    const parsed = ApplyTriageInputSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: "Invalid triage answers", details: parsed.error.flatten() }, 400);
+    try {
+      const result = await triage.applyTriageSession(c.req.param("id"), parsed.data);
+      return c.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return c.json({ error: msg }, msg.includes("not found") ? 404 : 409);
+    }
   });
 
   // The user asks for a draft pull request. The runner pushes the branch with the login on the user's computer.
@@ -302,9 +435,12 @@ export function createApiApp(deps: ApiDeps): Hono {
     const issues = (
       res.data as Array<Issue & { pull_request?: unknown }>
     ).filter((i) => !i.pull_request && !known.has(i.html_url));
+    const repoShort = repo.split("/")[1];
+    const linkedRepo = repoShort && broker.repositories().includes(repoShort) ? { name: repoShort } : undefined;
     for (const issue of issues) {
       scheduler.createAndDispatchJob({
         ...issueTask(repo, issue),
+        repository: linkedRepo,
         hold: true,
       });
     }
@@ -338,6 +474,23 @@ export function createApiApp(deps: ApiDeps): Hono {
       return c.json({ job: scheduler.continueJob(c.req.param("id")) });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 409);
+    }
+  });
+
+  // Records explicit human acceptance or requests a revised iteration across shifts, preserving job identity.
+  app.post("/api/jobs/:id/review", async (c) => {
+    const id = c.req.param("id");
+    if (!db.getJob(id)) return c.json({ error: "Job not found" }, 404);
+    const parsed = ReviewJobInputSchema.safeParse(await c.req.json());
+    if (!parsed.success) {
+      return c.json({ error: "Invalid review payload", details: parsed.error.flatten() }, 400);
+    }
+    try {
+      return c.json(scheduler.reviewJob(id, parsed.data));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = msg.includes("Describe the changes") ? 400 : 409;
+      return c.json({ error: msg }, status);
     }
   });
 
@@ -388,6 +541,7 @@ export function createApiApp(deps: ApiDeps): Hono {
       artifacts: db.listArtifactsForJob(id),
       stagedActions: db.listStagedActions(id),
       verifications: db.listVerificationsForJob(id),
+      feedback: db.listJobFeedback(id),
       events: db.listEventsForJob(id, 300),
     });
   });

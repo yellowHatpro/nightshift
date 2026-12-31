@@ -3,12 +3,15 @@ import {
   boardColumn,
   getBlockedTasks,
   getRunnableTasks,
+  jobBranch,
   selectNextJob,
   waitingScore,
   type BoardColumn,
   type ConnectorGrant,
   type CreateJobInput,
   type Job,
+  type JobFeedback,
+  type ReviewJobInput,
   type TaskNode,
 } from "@nightshift/core";
 import { listBoard } from "./board.js";
@@ -17,6 +20,7 @@ import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftDB } from "./db.js";
 import { REPOSITORY_PLAN, type RepositoryJobs } from "./repository-job.js";
 import type { DagPlanner } from "./planner.js";
+import type { ResourceGovernor } from "./resource-governor.js";
 import { withSpriteKeepAwake } from "./sprite-task.js";
 import type { TaskVerifier } from "./verifier.js";
 import type { WorkerClient } from "./worker-client.js";
@@ -61,6 +65,7 @@ export class JobScheduler {
     private readonly worker: WorkerClient,
     private readonly maxParallel = 3,
     private readonly repositoryJobs?: RepositoryJobs,
+    private readonly governor?: ResourceGovernor,
   ) {
     repositoryJobs?.onReady(() => this.pump());
   }
@@ -128,6 +133,9 @@ export class JobScheduler {
       acceptanceCriteria: input.acceptanceCriteria ?? [],
       trigger: input.trigger ?? { type: "on_demand" },
       status: "QUEUED",
+      acceptance: "UNREVIEWED",
+      revision: 1,
+      externalRef: input.externalRef,
       spentUsd: 0,
       simulateFailureOnce: Boolean(input.simulateFailureOnce),
       priority: input.priority ?? "normal",
@@ -176,9 +184,13 @@ export class JobScheduler {
     return done;
   }
 
-  /** Starts waiting jobs while there is a free place. */
+  /** Starts waiting jobs while there is a free place and deterministic shift reserves allow it. */
   private pump(): void {
     for (;;) {
+      if (this.governor) {
+        const gate = this.governor.checkShiftGate(0);
+        if (!gate.allowed) return;
+      }
       // A job that waits for a runner must not take a place from the other jobs.
       const canStart = (j: Job) => !j.repository || Boolean(this.repositoryJobs?.canRun(j));
       const waiting = this.db.listJobsByStatus(["QUEUED"]).filter((j) => !this.activeJobs.has(j.id) && canStart(j));
@@ -227,6 +239,117 @@ export class JobScheduler {
     this.db.appendEvent({ jobId, level: "info", type: "job.continued", message: "You continued this job." });
     void this.enqueue(jobId);
     return this.db.getJob(jobId)!;
+  }
+
+  /**
+   * Records explicit human acceptance or a multi-night revision request without losing job identity.
+   * Verification passing sets `PENDING_REVIEW`; only this method sets `ACCEPTED` or schedules Revision N+1.
+   */
+  reviewJob(jobId: string, input: ReviewJobInput): { job: Job; feedback: JobFeedback } {
+    const job = this.db.getJob(jobId);
+    if (!job) throw new Error("Job not found");
+    if (this.activeJobs.has(jobId) || ["PLANNING", "RUNNING", "VERIFYING"].includes(job.status)) {
+      throw new Error("Wait until this task finishes before reviewing it");
+    }
+
+    const comment = (input.comment ?? "").trim();
+    const addedCriteria = (input.addedCriteria ?? []).map((c) => c.trim()).filter(Boolean);
+    const now = new Date().toISOString();
+
+    if (input.decision === "accept") {
+      if (job.status !== "COMPLETED") {
+        throw new Error("Only a verified, completed task can be accepted");
+      }
+      const feedback: JobFeedback = {
+        id: `fb_${crypto.randomBytes(4).toString("hex")}`,
+        jobId: job.id,
+        revision: job.revision,
+        decision: "accept",
+        comment,
+        addedCriteria: [],
+        createdAt: now,
+      };
+      this.db.insertJobFeedback(feedback);
+      this.db.updateJob(job.id, { acceptance: "ACCEPTED" });
+      this.db.appendEvent({
+        jobId: job.id,
+        level: "success",
+        type: "job.accepted",
+        message: comment ? `Accepted revision ${job.revision}: ${comment}` : `Accepted revision ${job.revision}.`,
+      });
+      return { job: this.db.getJob(job.id)!, feedback };
+    }
+
+    if (!comment && addedCriteria.length === 0) {
+      throw new Error("Describe the changes or additional requirements needed for the next shift");
+    }
+
+    const feedback: JobFeedback = {
+      id: `fb_${crypto.randomBytes(4).toString("hex")}`,
+      jobId: job.id,
+      revision: job.revision,
+      decision: "request_changes",
+      comment,
+      addedCriteria,
+      createdAt: now,
+    };
+    this.db.insertJobFeedback(feedback);
+
+    const nextRevision = job.revision + 1;
+    const mergedCriteria = [...new Set([...job.acceptanceCriteria, ...addedCriteria])];
+    const feedbackNote = [
+      `[Revision ${nextRevision} feedback from user review of rev ${job.revision}]`,
+      comment || undefined,
+      addedCriteria.length > 0 ? `Additional requirements:\n${addedCriteria.map((c) => `- ${c}`).join("\n")}` : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const nextContext = [job.context, feedbackNote].filter(Boolean).join("\n\n").slice(-16000);
+
+    // Keep prior artifacts, verifications, and job identity; reset task nodes for the next revision.
+    for (const t of this.db.listTasksForJob(job.id)) {
+      this.db.updateTask(t.id, {
+        status: "PENDING",
+        attempts: 0,
+        outputSummary: undefined,
+        error: undefined,
+        startedAt: undefined,
+        completedAt: undefined,
+      });
+    }
+    for (const a of this.db.listStagedActions(job.id)) {
+      if (a.status === "PENDING_APPROVAL") {
+        this.db.updateStagedAction(a.id, "REJECTED", `Superseded by revision ${nextRevision}`);
+      }
+    }
+
+    const nextRepo = job.repository
+      ? { ...job.repository, startFrom: job.changes ? jobBranch(job.id) : job.repository.startFrom }
+      : undefined;
+
+    this.db.updateJob(job.id, {
+      status: input.hold ? "READY" : "QUEUED",
+      acceptance: "CHANGES_REQUESTED",
+      revision: nextRevision,
+      context: nextContext,
+      acceptanceCriteria: mergedCriteria,
+      repository: nextRepo,
+      error: undefined,
+      completedAt: undefined,
+      place: undefined,
+      queuedAt: input.hold ? undefined : now,
+    });
+    this.db.appendEvent({
+      jobId: job.id,
+      level: "info",
+      type: "job.revision_requested",
+      message: `Prepared revision ${nextRevision} from human feedback${input.hold ? " (waiting in Tonight)" : " (queued)"}.`,
+    });
+
+    if (!input.hold) {
+      void this.enqueue(job.id);
+    }
+    return { job: this.db.getJob(job.id)!, feedback };
   }
 
   /**
@@ -627,6 +750,7 @@ export class JobScheduler {
 
     this.db.updateJob(jobId, {
       status: finalStatus,
+      ...(finalStatus === "COMPLETED" ? { acceptance: "PENDING_REVIEW" as const } : {}),
       summary,
       completedAt: new Date().toISOString(),
     });

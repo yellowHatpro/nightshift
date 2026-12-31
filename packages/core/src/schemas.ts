@@ -29,6 +29,51 @@ export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
 export const PrioritySchema = z.enum(["high", "normal", "low"]);
 export type Priority = z.infer<typeof PrioritySchema>;
 
+/** Distinguishes machine verification from human acceptance across multi-night revisions. */
+export const AcceptanceStatusSchema = z.enum([
+  "UNREVIEWED",
+  "PENDING_REVIEW",
+  "ACCEPTED",
+  "CHANGES_REQUESTED",
+]);
+export type AcceptanceStatus = z.infer<typeof AcceptanceStatusSchema>;
+
+/** Provider-agnostic reference to an external item (GitHub issue, Jira ticket, Notion page, etc.). */
+export const ExternalRefSchema = z.object({
+  provider: z.string().min(1).max(40),
+  workspace: z.string().min(1).max(160),
+  externalId: z.string().min(1).max(120),
+  url: z.string().max(500).optional(),
+  etag: z.string().max(200).optional(),
+  externalUpdatedAt: z.string().optional(),
+  triagedLabel: z.string().max(80).optional(),
+});
+export type ExternalRef = z.infer<typeof ExternalRefSchema>;
+
+export const JobFeedbackDecisionSchema = z.enum(["accept", "request_changes", "clarify"]);
+export type JobFeedbackDecision = z.infer<typeof JobFeedbackDecisionSchema>;
+
+/** Structured human review or requirement update attached to a persistent Job across shifts. */
+export const JobFeedbackSchema = z.object({
+  id: z.string(),
+  jobId: z.string(),
+  revision: z.number().int().min(1),
+  decision: JobFeedbackDecisionSchema,
+  comment: z.string().max(4000).default(""),
+  addedCriteria: z.array(z.string().min(1).max(400)).max(20).default([]),
+  createdAt: z.string(),
+});
+export type JobFeedback = z.infer<typeof JobFeedbackSchema>;
+
+export const ReviewJobInputSchema = z.object({
+  decision: z.enum(["accept", "request_changes"]),
+  comment: z.string().max(4000).optional(),
+  addedCriteria: z.array(z.string().min(1).max(400)).max(20).optional(),
+  /** When true (default), a revised job waits in Tonight for the next shift instead of starting immediately. */
+  hold: z.boolean().default(true),
+});
+export type ReviewJobInput = z.infer<typeof ReviewJobInputSchema>;
+
 /** A choice that an agent made without the user, because it is easy to undo. */
 export const ChoiceSchema = z.object({
   id: z.string(),
@@ -159,6 +204,8 @@ export const CreateJobInputSchema = z.object({
   /** Name of the client that handed over the job, for example an agent. */
   source: z.string().max(40).optional(),
   repository: JobRepositorySchema.optional(),
+  /** Optional link to an external issue/task system (e.g., GitHub, Jira, Notion). */
+  externalRef: ExternalRefSchema.optional(),
   /** When true, the job waits on the board until the user starts the night. */
   hold: z.boolean().optional(),
 });
@@ -180,6 +227,11 @@ export const JobSchema = z.object({
   acceptanceCriteria: z.array(z.string()),
   trigger: TriggerSpecSchema,
   status: JobStatusSchema,
+  /** Human acceptance is tracked separately from execution/verification status. */
+  acceptance: AcceptanceStatusSchema.default("UNREVIEWED"),
+  /** Increments each time the user requests changes so a job keeps its identity across shifts. */
+  revision: z.number().int().min(1).default(1),
+  externalRef: ExternalRefSchema.optional(),
   spentUsd: z.number().nonnegative().default(0),
   summary: z.string().optional(),
   error: z.string().optional(),

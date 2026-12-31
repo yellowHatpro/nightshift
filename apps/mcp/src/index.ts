@@ -151,6 +151,79 @@ const TOOLS = [
     },
   },
   {
+    name: "nightshift_review_job",
+    description:
+      "Record explicit human acceptance of a verified job, or request changes so Nightshift preserves job identity and continues revision N+1 on the next shift.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string", description: "The Nightshift job ID (e.g., job_a1b2c3d4)." },
+        decision: { type: "string", enum: ["accept", "request_changes"] },
+        comment: { type: "string", description: "Human review feedback or changes requested." },
+        addedCriteria: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional new acceptance criteria to append for the next shift.",
+        },
+        hold: {
+          type: "boolean",
+          description: "When requesting changes, hold in Tonight for the next shift (default true).",
+        },
+      },
+      required: ["jobId", "decision"],
+    },
+  },
+  {
+    name: "nightshift_triage_github",
+    description:
+      "Inspect open untriaged GitHub issues (excluding issues already marked with nightshift-triaged), evaluate clarity/staleness/labels deterministically (with optional LLM enrichment), and return batched MCQs to ask the user before queuing work.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string", description: "GitHub repository in owner/name format." },
+        repositoryName: { type: "string", description: "Optional connected Local Runner folder name." },
+        useLlm: { type: "boolean", description: "Optional LLM enrichment (consumes budget; default false)." },
+        staleDays: { type: "number", description: "Days of inactivity before an issue counts as stale (default 30)." },
+      },
+      required: ["repo"],
+    },
+  },
+  {
+    name: "nightshift_apply_triage",
+    description:
+      "Apply the user's MCQ answers from nightshift_triage_github to queue selected issues on the board, stage stale-issue replies/closures, and stage (or optionally auto-apply) the reversible nightshift-triaged label.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "The triage session ID returned by nightshift_triage_github." },
+        answers: {
+          type: "object",
+          description: "Map of questionId -> array of chosen option IDs (e.g. { focus: ['cat:bug'], stale: ['skip'], triaged_label: ['stage_label'] }).",
+        },
+        repositoryName: { type: "string", description: "Optional Local Runner folder name to link queued jobs to." },
+        autoApplyTriageLabels: {
+          type: "boolean",
+          description: "Optional per-workspace opt-in to auto-apply ONLY the reversible nightshift-triaged label (default false).",
+        },
+      },
+      required: ["sessionId", "answers"],
+    },
+  },
+  {
+    name: "nightshift_governance",
+    description:
+      "Inspect or update Nightshift's deterministic resource governance policy: daytime reserve % (default 20%), graceful checkpoint headroom % (default 5%), morning cutoff (HH:MM), reported vs estimated usage, and active reservations.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        daytimeReservePct: { type: "number", description: "Optional: update daytime reserve percentage (0-80)." },
+        gracefulHeadroomPct: { type: "number", description: "Optional: update checkpoint headroom percentage (0-25)." },
+        morningCutoff: { type: "string", description: "Optional: update morning cutoff in HH:MM 24h format (or empty string to clear)." },
+        maxShiftCostUsd: { type: "number", description: "Optional: set shift USD cap across API providers." },
+      },
+    },
+  },
+  {
     name: "nightshift_search_memory",
     description:
       "Search Nightshift's persistent Shared Memory (FTS5) built across previous autonomous jobs.",
@@ -267,6 +340,56 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         throw new Error("actionId and decision ('approve' | 'reject') are required");
       }
       return apiFetch("POST", `/api/staged-actions/${actionId}/${decision}`);
+    }
+
+    case "nightshift_review_job": {
+      const jobId = String(args.jobId ?? "").trim();
+      const decision = String(args.decision ?? "").trim();
+      if (!jobId || (decision !== "accept" && decision !== "request_changes")) {
+        throw new Error("jobId and decision ('accept' | 'request_changes') are required");
+      }
+      return apiFetch("POST", `/api/jobs/${encodeURIComponent(jobId)}/review`, {
+        decision,
+        comment: typeof args.comment === "string" ? args.comment : undefined,
+        addedCriteria: Array.isArray(args.addedCriteria) ? args.addedCriteria.map(String) : undefined,
+        hold: args.hold !== false,
+      });
+    }
+
+    case "nightshift_triage_github":
+      return apiFetch("POST", "/api/triage/github", {
+        repo: String(args.repo ?? "").trim(),
+        repositoryName: typeof args.repositoryName === "string" ? args.repositoryName : undefined,
+        useLlm: args.useLlm === true,
+        staleDays: typeof args.staleDays === "number" ? args.staleDays : undefined,
+      });
+
+    case "nightshift_apply_triage": {
+      const sessionId = String(args.sessionId ?? "").trim();
+      if (!sessionId) throw new Error("sessionId is required");
+      return apiFetch("POST", `/api/triage/${encodeURIComponent(sessionId)}/apply`, {
+        answers: (args.answers as Record<string, string[]>) ?? {},
+        repositoryName: typeof args.repositoryName === "string" ? args.repositoryName : undefined,
+        autoApplyTriageLabels:
+          typeof args.autoApplyTriageLabels === "boolean" ? args.autoApplyTriageLabels : undefined,
+      });
+    }
+
+    case "nightshift_governance": {
+      const hasUpdate =
+        args.daytimeReservePct !== undefined ||
+        args.gracefulHeadroomPct !== undefined ||
+        args.morningCutoff !== undefined ||
+        args.maxShiftCostUsd !== undefined;
+      if (hasUpdate) {
+        await apiFetch("PUT", "/api/governance/policy", {
+          daytimeReservePct: typeof args.daytimeReservePct === "number" ? args.daytimeReservePct : undefined,
+          gracefulHeadroomPct: typeof args.gracefulHeadroomPct === "number" ? args.gracefulHeadroomPct : undefined,
+          morningCutoff: typeof args.morningCutoff === "string" ? args.morningCutoff : undefined,
+          maxShiftCostUsd: typeof args.maxShiftCostUsd === "number" ? args.maxShiftCostUsd : undefined,
+        });
+      }
+      return apiFetch("GET", "/api/governance");
     }
 
     case "nightshift_search_memory": {

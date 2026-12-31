@@ -141,6 +141,9 @@ function label(card: BoardCard): string {
     case "needs_you":
       return "Waits for you";
     default:
+      if (card.status === "COMPLETED") {
+        return card.acceptance === "ACCEPTED" ? "Accepted" : "Verified · Pending review";
+      }
       return "Done";
   }
 }

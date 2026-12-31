@@ -132,6 +132,21 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
             </section>
           )}
 
+          {detail && detail.feedback.length > 0 && (
+            <section>
+              <h2>Review history</h2>
+              {detail.feedback.map((f) => (
+                <p key={f.id} className="prose">
+                  <b>Rev {f.revision} · {f.decision === "accept" ? "Accepted" : "Changes requested"}</b>
+                  {f.comment ? ` — ${f.comment}` : ""}
+                  {f.addedCriteria.length > 0 ? ` (+${f.addedCriteria.length} requirement${f.addedCriteria.length === 1 ? "" : "s"})` : ""}
+                  {" "}
+                  <small>{clock(f.createdAt)}</small>
+                </p>
+              ))}
+            </section>
+          )}
+
           {files.length > 0 && (
             <section>
               <h2>Files</h2>
@@ -191,6 +206,10 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
           <dd>
             <Status card={card} />
           </dd>
+          <dt>Revision</dt>
+          <dd>Rev {card.revision}</dd>
+          <dt>Review</dt>
+          <dd>{card.acceptance === "ACCEPTED" ? "Accepted" : card.acceptance === "PENDING_REVIEW" ? "Awaiting review" : card.acceptance === "CHANGES_REQUESTED" ? "Changes requested" : "Not reviewed yet"}</dd>
           {card.repository && (
             <>
               <dt>Repository</dt>

@@ -3,16 +3,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  AccountingPhase,
   AgentUse,
   Artifact,
   Job,
   JobEvent,
+  JobFeedback,
   MemoryRecord,
+  ReservePolicy,
+  ResourceReservation,
   ScheduledJob,
   StagedAction,
   TaskNode,
+  TriageCandidate,
+  TriageSession,
+  UsageSource,
   VerificationReport,
+  Workspace,
 } from "@nightshift/core";
+import { DEFAULT_CHECKPOINT_HEADROOM_PCT, DEFAULT_DAYTIME_RESERVE_PCT } from "@nightshift/core";
 
 export interface AgentUseRecord extends Omit<AgentUse, "resetsAt"> {
   runId: string;
@@ -20,11 +29,43 @@ export interface AgentUseRecord extends Omit<AgentUse, "resetsAt"> {
   endedAt: string;
 }
 
+export interface AgentAllowance {
+  fiveHours?: number;
+  week?: number;
+  /** Optional per-agent daytime reserve override (%). Defaults to global reserve policy (20%). */
+  daytimeReservePct?: number;
+  /** Optional per-agent graceful checkpoint/reporting headroom override (%). Defaults to 5%. */
+  gracefulHeadroomPct?: number;
+  /** Optional per-agent morning cutoff in HH:MM local time (overrides global cutoff). */
+  morningCutoff?: string;
+}
+
 interface AgentRecord {
   /** The plan of the agent is at its limit until this time. */
   limitedUntil?: string;
   needsAccess: boolean;
-  allowance: { fiveHours?: number; week?: number };
+  allowance: AgentAllowance;
+}
+
+export interface PhaseUsageRecord {
+  id: string;
+  jobId?: string;
+  agent?: string;
+  provider: string;
+  phase: AccountingPhase;
+  tokens: number;
+  costUsd: number;
+  source: UsageSource;
+  recordedAt: string;
+}
+
+export interface CachedDiscoveryRecord {
+  workspaceId: string;
+  externalId: string;
+  fingerprint: string;
+  candidate: TriageCandidate;
+  disposition: TriageCandidate["disposition"];
+  updatedAt: string;
 }
 
 export class NightshiftDB {
@@ -200,6 +241,86 @@ export class NightshiftDB {
         runner_id TEXT,
         created_at TEXT NOT NULL
       );
+
+      -- Human review decisions and requirement updates preserved across multi-night revisions.
+      CREATE TABLE IF NOT EXISTS job_feedback (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,
+        decision TEXT NOT NULL,
+        comment TEXT NOT NULL DEFAULT '',
+        added_criteria_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_feedback_job ON job_feedback(job_id, created_at);
+
+      -- Authorized workspaces (GitHub repos, local repos, future Jira/Notion workspaces).
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        repository_name TEXT,
+        policy_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(provider, slug)
+      );
+
+      -- Interactive pre-shift triage sessions (batched MCQs + candidate dispositions).
+      CREATE TABLE IF NOT EXISTS triage_sessions (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        status TEXT NOT NULL,
+        session_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_triage_workspace ON triage_sessions(workspace_id, created_at);
+
+      -- Content-fingerprinted discovery cache so unchanged issues are not repeatedly re-analyzed.
+      CREATE TABLE IF NOT EXISTS discovery_cache (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        candidate_json TEXT NOT NULL,
+        disposition TEXT NOT NULL DEFAULT 'pending',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, external_id)
+      );
+
+      -- Key-value JSON settings (shift reserve policy, provider reserves).
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL
+      );
+
+      -- Atomic resource reservations preventing concurrent workers from overspending shared limits.
+      CREATE TABLE IF NOT EXISTS resource_reservations (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        estimated_tokens INTEGER NOT NULL,
+        estimated_cost_usd REAL NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        released_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_reservations_status ON resource_reservations(status, agent);
+
+      -- Phase-level usage ledger covering planning, discovery, execution, retries, verification, checkpointing.
+      CREATE TABLE IF NOT EXISTS resource_usage (
+        id TEXT PRIMARY KEY,
+        job_id TEXT,
+        agent TEXT,
+        provider TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        tokens INTEGER NOT NULL,
+        cost_usd REAL NOT NULL,
+        source TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_resource_usage_time ON resource_usage(recorded_at, provider);
     `);
   }
 
@@ -218,6 +339,9 @@ export class NightshiftDB {
       changes_json: "TEXT",
       agent: "TEXT",
       pull_request_json: "TEXT",
+      acceptance: "TEXT NOT NULL DEFAULT 'UNREVIEWED'",
+      revision: "INTEGER NOT NULL DEFAULT 1",
+      external_ref_json: "TEXT",
     };
     for (const [name, type] of Object.entries(columns)) {
       if (!existing.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
@@ -237,8 +361,9 @@ export class NightshiftDB {
           id, title, objective, context, domain_hint, constraints_json,
           allowed_connectors_json, expected_deliverables_json, acceptance_criteria_json,
           trigger_json, status, spent_usd, summary, error, simulate_failure_once,
-          created_at, started_at, completed_at, priority, source, choices_json, queued_at, repository_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          created_at, started_at, completed_at, priority, source, choices_json, queued_at, repository_json,
+          acceptance, revision, external_ref_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.id,
@@ -264,6 +389,9 @@ export class NightshiftDB {
         JSON.stringify(job.choices),
         job.queuedAt ?? null,
         job.repository ? JSON.stringify(job.repository) : null,
+        job.acceptance ?? "UNREVIEWED",
+        job.revision ?? 1,
+        job.externalRef ? JSON.stringify(job.externalRef) : null,
       );
   }
 
@@ -275,14 +403,22 @@ export class NightshiftDB {
     this.db
       .prepare(
         `UPDATE jobs SET
-          status = ?, spent_usd = ?, summary = ?, error = ?,
+          objective = ?, context = ?, acceptance_criteria_json = ?,
+          status = ?, acceptance = ?, revision = ?, external_ref_json = ?,
+          spent_usd = ?, summary = ?, error = ?,
           started_at = ?, completed_at = ?, priority = ?, choices_json = ?, queued_at = ?, place_json = ?,
-          changes_json = ?,
+          repository_json = ?, changes_json = ?,
           agent = ?, pull_request_json = ?
         WHERE id = ?`,
       )
       .run(
+        merged.objective,
+        merged.context ?? null,
+        JSON.stringify(merged.acceptanceCriteria),
         merged.status,
+        merged.acceptance,
+        merged.revision,
+        merged.externalRef ? JSON.stringify(merged.externalRef) : null,
         merged.spentUsd,
         merged.summary ?? null,
         merged.error ?? null,
@@ -292,6 +428,7 @@ export class NightshiftDB {
         JSON.stringify(merged.choices),
         merged.queuedAt ?? null,
         merged.place ? JSON.stringify(merged.place) : null,
+        merged.repository ? JSON.stringify(merged.repository) : null,
         merged.changes ? JSON.stringify(merged.changes) : null,
         merged.agent ?? null,
         merged.pullRequest ? JSON.stringify(merged.pullRequest) : null,
@@ -332,6 +469,9 @@ export class NightshiftDB {
       acceptanceCriteria: JSON.parse(String(row.acceptance_criteria_json)),
       trigger: JSON.parse(String(row.trigger_json)),
       status: String(row.status) as Job["status"],
+      acceptance: (row.acceptance ? String(row.acceptance) : "UNREVIEWED") as Job["acceptance"],
+      revision: Number(row.revision ?? 1),
+      externalRef: row.external_ref_json ? JSON.parse(String(row.external_ref_json)) : undefined,
       spentUsd: Number(row.spent_usd ?? 0),
       summary: row.summary ? String(row.summary) : undefined,
       error: row.error ? String(row.error) : undefined,
@@ -849,5 +989,294 @@ export class NightshiftDB {
 
   deleteActiveRunsForJob(jobId: string): void {
     this.db.prepare("DELETE FROM active_runs WHERE job_id = ?").run(jobId);
+  }
+
+  // ---- Job Feedback (Multi-Night Revision History) ----
+
+  insertJobFeedback(feedback: JobFeedback): void {
+    queueMicrotask(() => this.events.emit("change"));
+    this.db
+      .prepare(
+        `INSERT INTO job_feedback (id, job_id, revision, decision, comment, added_criteria_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        feedback.id,
+        feedback.jobId,
+        feedback.revision,
+        feedback.decision,
+        feedback.comment,
+        JSON.stringify(feedback.addedCriteria),
+        feedback.createdAt,
+      );
+  }
+
+  listJobFeedback(jobId: string): JobFeedback[] {
+    const rows = this.db
+      .prepare("SELECT * FROM job_feedback WHERE job_id = ? ORDER BY created_at ASC, rowid ASC")
+      .all(jobId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      jobId: String(r.job_id),
+      revision: Number(r.revision),
+      decision: String(r.decision) as JobFeedback["decision"],
+      comment: String(r.comment ?? ""),
+      addedCriteria: JSON.parse(String(r.added_criteria_json ?? "[]")),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  // ---- Workspaces & Triage ----
+
+  upsertWorkspace(ws: Workspace): Workspace {
+    queueMicrotask(() => this.events.emit("change"));
+    this.db
+      .prepare(
+        `INSERT INTO workspaces (id, provider, slug, repository_name, policy_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(provider, slug) DO UPDATE SET
+           repository_name = COALESCE(excluded.repository_name, workspaces.repository_name),
+           policy_json = excluded.policy_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        ws.id,
+        ws.provider,
+        ws.slug,
+        ws.repositoryName ?? null,
+        JSON.stringify(ws.policy),
+        ws.createdAt,
+        ws.updatedAt,
+      );
+    return this.getWorkspaceBySlug(ws.provider, ws.slug)!;
+  }
+
+  getWorkspaceBySlug(provider: Workspace["provider"], slug: string): Workspace | null {
+    const row = this.db
+      .prepare("SELECT * FROM workspaces WHERE provider = ? AND slug = ?")
+      .get(provider, slug) as Record<string, unknown> | undefined;
+    return row ? this.mapWorkspace(row) : null;
+  }
+
+  getWorkspace(id: string): Workspace | null {
+    const row = this.db.prepare("SELECT * FROM workspaces WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapWorkspace(row) : null;
+  }
+
+  listWorkspaces(): Workspace[] {
+    const rows = this.db
+      .prepare("SELECT * FROM workspaces ORDER BY updated_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapWorkspace(r));
+  }
+
+  private mapWorkspace(row: Record<string, unknown>): Workspace {
+    return {
+      id: String(row.id),
+      provider: String(row.provider) as Workspace["provider"],
+      slug: String(row.slug),
+      repositoryName: row.repository_name ? String(row.repository_name) : undefined,
+      policy: JSON.parse(String(row.policy_json)),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  saveTriageSession(session: TriageSession): void {
+    queueMicrotask(() => this.events.emit("change"));
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO triage_sessions (id, workspace_id, status, session_json, created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        session.id,
+        session.workspaceId,
+        session.status,
+        JSON.stringify(session),
+        session.createdAt,
+        session.resolvedAt ?? null,
+      );
+  }
+
+  getTriageSession(id: string): TriageSession | null {
+    const row = this.db.prepare("SELECT session_json FROM triage_sessions WHERE id = ?").get(id) as
+      | { session_json: string }
+      | undefined;
+    return row ? (JSON.parse(row.session_json) as TriageSession) : null;
+  }
+
+  listTriageSessions(limit = 20): TriageSession[] {
+    const rows = this.db
+      .prepare("SELECT session_json FROM triage_sessions ORDER BY created_at DESC LIMIT ?")
+      .all(limit) as Array<{ session_json: string }>;
+    return rows.map((r) => JSON.parse(r.session_json) as TriageSession);
+  }
+
+  getDiscoveryCache(workspaceId: string, externalId: string): CachedDiscoveryRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM discovery_cache WHERE workspace_id = ? AND external_id = ?")
+      .get(workspaceId, externalId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      workspaceId: String(row.workspace_id),
+      externalId: String(row.external_id),
+      fingerprint: String(row.fingerprint),
+      candidate: JSON.parse(String(row.candidate_json)),
+      disposition: String(row.disposition) as TriageCandidate["disposition"],
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  upsertDiscoveryCache(rec: CachedDiscoveryRecord): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO discovery_cache (workspace_id, external_id, fingerprint, candidate_json, disposition, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rec.workspaceId,
+        rec.externalId,
+        rec.fingerprint,
+        JSON.stringify(rec.candidate),
+        rec.disposition,
+        rec.updatedAt,
+      );
+  }
+
+  // ---- Settings & Deterministic Resource Governance ----
+
+  getReservePolicy(): ReservePolicy {
+    const row = this.db.prepare("SELECT value_json FROM settings WHERE key = 'reserve_policy'").get() as
+      | { value_json: string }
+      | undefined;
+    if (!row) {
+      return {
+        daytimeReservePct: DEFAULT_DAYTIME_RESERVE_PCT,
+        gracefulHeadroomPct: DEFAULT_CHECKPOINT_HEADROOM_PCT,
+      };
+    }
+    const parsed = JSON.parse(row.value_json) as Partial<ReservePolicy>;
+    return {
+      daytimeReservePct: parsed.daytimeReservePct ?? DEFAULT_DAYTIME_RESERVE_PCT,
+      gracefulHeadroomPct: parsed.gracefulHeadroomPct ?? DEFAULT_CHECKPOINT_HEADROOM_PCT,
+      morningCutoff: parsed.morningCutoff,
+      timezoneOffsetMin: parsed.timezoneOffsetMin,
+      maxShiftCostUsd: parsed.maxShiftCostUsd,
+    };
+  }
+
+  saveReservePolicy(policy: ReservePolicy): void {
+    queueMicrotask(() => this.events.emit("change"));
+    this.db
+      .prepare("INSERT OR REPLACE INTO settings (key, value_json) VALUES ('reserve_policy', ?)")
+      .run(JSON.stringify(policy));
+  }
+
+  getProviderReserve(provider: string): Partial<ReservePolicy> {
+    const row = this.db.prepare("SELECT value_json FROM settings WHERE key = ?").get(`provider_reserve:${provider}`) as
+      | { value_json: string }
+      | undefined;
+    return row ? (JSON.parse(row.value_json) as Partial<ReservePolicy>) : {};
+  }
+
+  saveProviderReserve(provider: string, policy: Partial<ReservePolicy>): void {
+    queueMicrotask(() => this.events.emit("change"));
+    this.db
+      .prepare("INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)")
+      .run(`provider_reserve:${provider}`, JSON.stringify(policy));
+  }
+
+  insertReservation(r: ResourceReservation): void {
+    this.db
+      .prepare(
+        `INSERT INTO resource_reservations (id, job_id, agent, phase, estimated_tokens, estimated_cost_usd, status, created_at, released_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        r.id,
+        r.jobId,
+        r.agent,
+        r.phase,
+        r.estimatedTokens,
+        r.estimatedCostUsd,
+        r.status,
+        r.createdAt,
+        r.releasedAt ?? null,
+      );
+  }
+
+  listActiveReservations(agent?: string): ResourceReservation[] {
+    const rows = (agent
+      ? this.db
+          .prepare("SELECT * FROM resource_reservations WHERE status = 'ACTIVE' AND agent = ? ORDER BY created_at ASC")
+          .all(agent)
+      : this.db
+          .prepare("SELECT * FROM resource_reservations WHERE status = 'ACTIVE' ORDER BY created_at ASC")
+          .all()) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      jobId: String(r.job_id),
+      agent: String(r.agent),
+      phase: String(r.phase) as ResourceReservation["phase"],
+      estimatedTokens: Number(r.estimated_tokens),
+      estimatedCostUsd: Number(r.estimated_cost_usd),
+      source: "estimated",
+      status: String(r.status) as ResourceReservation["status"],
+      createdAt: String(r.created_at),
+      releasedAt: r.released_at ? String(r.released_at) : undefined,
+    }));
+  }
+
+  releaseReservation(id: string, status: "RECONCILED" | "RELEASED" = "RELEASED"): void {
+    this.db
+      .prepare("UPDATE resource_reservations SET status = ?, released_at = ? WHERE id = ? AND status = 'ACTIVE'")
+      .run(status, new Date().toISOString(), id);
+  }
+
+  releaseReservationsForJob(jobId: string, status: "RECONCILED" | "RELEASED" = "RELEASED"): void {
+    this.db
+      .prepare("UPDATE resource_reservations SET status = ?, released_at = ? WHERE job_id = ? AND status = 'ACTIVE'")
+      .run(status, new Date().toISOString(), jobId);
+  }
+
+  recordPhaseUsage(u: PhaseUsageRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO resource_usage (id, job_id, agent, provider, phase, tokens, cost_usd, source, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        u.id,
+        u.jobId ?? null,
+        u.agent ?? null,
+        u.provider,
+        u.phase,
+        u.tokens,
+        u.costUsd,
+        u.source,
+        u.recordedAt,
+      );
+  }
+
+  listPhaseUsage(sinceIso: string, provider?: string): PhaseUsageRecord[] {
+    const rows = (provider
+      ? this.db
+          .prepare("SELECT * FROM resource_usage WHERE recorded_at >= ? AND provider = ? ORDER BY recorded_at ASC")
+          .all(sinceIso, provider)
+      : this.db
+          .prepare("SELECT * FROM resource_usage WHERE recorded_at >= ? ORDER BY recorded_at ASC")
+          .all(sinceIso)) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      jobId: r.job_id ? String(r.job_id) : undefined,
+      agent: r.agent ? String(r.agent) : undefined,
+      provider: String(r.provider),
+      phase: String(r.phase) as AccountingPhase,
+      tokens: Number(r.tokens),
+      costUsd: Number(r.cost_usd),
+      source: String(r.source) as UsageSource,
+      recordedAt: String(r.recorded_at),
+    }));
   }
 }

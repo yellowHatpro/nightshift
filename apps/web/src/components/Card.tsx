@@ -29,6 +29,8 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
   // A narrow card cuts the end of this line, so the most important part comes first.
   const about = [
     card.priority !== "normal" && ["tonight", "working"].includes(card.column) && PRIORITY_LABEL[card.priority],
+    card.revision > 1 && `Rev ${card.revision}`,
+    card.status === "COMPLETED" && (card.acceptance === "ACCEPTED" ? "Accepted" : "Verified · Pending review"),
     card.steps.total > 0 && card.status !== "COMPLETED" && `${card.steps.done}/${card.steps.total} steps`,
     card.sample && card.steps.done > 0 && "Sample result",
     card.agent,
@@ -78,15 +80,17 @@ export function CardActions({ card }: { card: BoardCard }) {
   const waitsForNight = card.status === "READY" || card.status === "QUEUED";
   // A choice comes first. The other decisions can depend on it.
   const action = choice ? undefined : card.actions[0];
+  const needsHumanReview = card.status === "COMPLETED" && !choice && !action && card.acceptance !== "ACCEPTED";
 
   const { pullRequest } = card;
   // These files run on GitHub when the branch arrives there.
   const changesWorkflows = card.canOpenPr && card.changes?.files.some((f) => f.path.startsWith(".github/"));
 
-  if (!choice && !action && !canContinue && !waitsForPlan && !waitsForNight && !card.canOpenPr && !pullRequest) return null;
+  if (!choice && !action && !needsHumanReview && !canContinue && !waitsForPlan && !waitsForNight && !card.canOpenPr && !pullRequest) return null;
   return (
     <div className="actions">
       {choice && <ChoiceReview jobId={card.id} choice={choice} busy={busy} run={run} />}
+      {needsHumanReview && <JobReview jobId={card.id} busy={busy} run={run} />}
       {action && (
         <>
           <p className="decision">
@@ -226,5 +230,50 @@ function ChoiceReview(props: {
         </div>
       )}
     </>
+  );
+}
+
+function JobReview(props: {
+  jobId: string;
+  busy: boolean;
+  run: (action: () => Promise<unknown>) => Promise<boolean>;
+}) {
+  const { jobId, busy, run } = props;
+  const [revising, setRevising] = useState(false);
+  const [comment, setComment] = useState("");
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(() => api.reviewJob(jobId, "request_changes", comment)).then((ok) => {
+      if (ok) {
+        setComment("");
+        setRevising(false);
+      }
+    });
+  };
+
+  return revising ? (
+    <form onSubmit={submit}>
+      <label>
+        What should Nightshift change on the next shift?
+        <input autoFocus required maxLength={4000} value={comment} onChange={(e) => setComment(e.target.value)} />
+      </label>
+      <div className="buttons">
+        <button type="submit" className="button button-strong" disabled={busy}>
+          Queue revision
+        </button>
+        <button type="button" className="button" onClick={() => setRevising(false)}>
+          Back
+        </button>
+      </div>
+    </form>
+  ) : (
+    <div className="buttons">
+      <button type="button" className="button button-strong" disabled={busy} onClick={() => run(() => api.reviewJob(jobId, "accept"))}>
+        Accept
+      </button>
+      <button type="button" className="button" disabled={busy} onClick={() => setRevising(true)}>
+        Request changes
+      </button>
+    </div>
   );
 }

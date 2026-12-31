@@ -353,8 +353,12 @@ export class RepositoryJobs {
   }
 
   private end(jobId: string, patch: Pick<Job, "status"> & Partial<Job>): Job {
-    this.db.updateJob(jobId, { ...patch, completedAt: new Date().toISOString() });
     const good = patch.status === "COMPLETED";
+    this.db.updateJob(jobId, {
+      ...patch,
+      ...(good ? { acceptance: "PENDING_REVIEW" as const } : {}),
+      completedAt: new Date().toISOString(),
+    });
     this.log(jobId, undefined, good ? "success" : "warn", good ? "job.completed" : "job.stopped", patch.error ?? patch.summary ?? "");
     return this.db.getJob(jobId)!;
   }

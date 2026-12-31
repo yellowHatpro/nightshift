@@ -475,3 +475,79 @@ test("a completed job runs again, and a drop never approves an action", async ()
   assert.ok(db.getJob(job.id).startedAt);
   assert.equal(buildBoard(db).cards.length, 1);
 });
+
+test("verification sets PENDING_REVIEW separately from human ACCEPTED, and request_changes preserves job identity across shifts", async () => {
+  const seenContexts = [];
+  const { db, scheduler, add } = setup({
+    run: async ({ job }) => {
+      seenContexts.push(job.context ?? "");
+      const task = db.listTasksForJob(job.id)[0];
+      db.insertArtifact({
+        id: `art_rev_${job.revision}`,
+        jobId: job.id,
+        taskId: task.id,
+        kind: "markdown",
+        name: `rev-${job.revision}.md`,
+        pathOrUri: `rev-${job.revision}.md`,
+        summary: `Output for rev ${job.revision}`,
+        createdAt: new Date().toISOString(),
+      });
+    },
+  });
+
+  // Night 1: execution completes and passes verification -> PENDING_REVIEW (NOT auto-ACCEPTED)
+  const { job, donePromise } = add("Multi-night task", {
+    context: "Original context",
+    acceptanceCriteria: ["Passes smoke tests"],
+  });
+  await donePromise;
+
+  const afterNight1 = db.getJob(job.id);
+  assert.equal(afterNight1.status, "COMPLETED");
+  assert.equal(afterNight1.acceptance, "PENDING_REVIEW");
+  assert.equal(afterNight1.revision, 1);
+  assert.equal(buildBoard(db).cards[0].acceptance, "PENDING_REVIEW");
+
+  // Empty change request must be rejected
+  assert.throws(
+    () => scheduler.reviewJob(job.id, { decision: "request_changes", comment: "   ", hold: true }),
+    /Describe the changes/,
+  );
+
+  // Day 2: user requests changes + adds new requirement -> same job.id, rev 2, prior artifacts kept, back in Tonight
+  const { job: revised, feedback: fb1 } = scheduler.reviewJob(job.id, {
+    decision: "request_changes",
+    comment: "Handle empty input gracefully",
+    addedCriteria: ["Add unit test for empty input"],
+    hold: true,
+  });
+  assert.equal(revised.id, job.id);
+  assert.equal(revised.status, "READY");
+  assert.equal(revised.acceptance, "CHANGES_REQUESTED");
+  assert.equal(revised.revision, 2);
+  assert.equal(columnOf(db, job.id), "tonight");
+  assert.deepEqual(revised.acceptanceCriteria, ["Passes smoke tests", "Add unit test for empty input"]);
+  assert.match(revised.context, /Revision 2 feedback/);
+  assert.equal(fb1.revision, 1);
+  assert.equal(db.listArtifactsForJob(job.id).length, 1, "prior iteration artifact is preserved");
+
+  // Night 2: shift runs rev 2 with accumulated context -> returns to PENDING_REVIEW
+  scheduler.startNight();
+  await until(() => db.getJob(job.id).status === "COMPLETED");
+  assert.equal(db.getJob(job.id).acceptance, "PENDING_REVIEW");
+  assert.equal(db.getJob(job.id).revision, 2);
+  assert.equal(db.listArtifactsForJob(job.id).length, 2, "both rev 1 and rev 2 artifacts preserved");
+  assert.match(seenContexts[1], /Handle empty input gracefully/);
+
+  // Day 3: user explicitly accepts rev 2 -> ACCEPTED
+  const { job: accepted, feedback: fb2 } = scheduler.reviewJob(job.id, {
+    decision: "accept",
+    comment: "Looks great",
+    hold: true,
+  });
+  assert.equal(accepted.acceptance, "ACCEPTED");
+  assert.equal(accepted.revision, 2);
+  assert.equal(fb2.decision, "accept");
+  assert.equal(db.listJobFeedback(job.id).length, 2);
+  assert.equal(buildBoard(db).cards[0].acceptance, "ACCEPTED");
+});
