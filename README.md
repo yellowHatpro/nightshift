@@ -64,8 +64,8 @@ nightshift runner --agent opencode   # Leave this window open at night
 | :--- | :--- | :--- | :--- |
 | `claude` | Claude Code | Its own | Yes |
 | `codex` | Codex | Its own | No. Codex does not report a price |
-| `opencode` | OpenCode | From Nightshift, macOS only | Yes |
-| `pi` | Pi | From Nightshift, macOS only | Yes |
+| `opencode` | OpenCode | From Nightshift (macOS `sandbox-exec` / Linux `bwrap`) | Yes |
+| `pi` | Pi | From Nightshift (macOS `sandbox-exec` / Linux `bwrap`) | Yes |
 
 To select a model, add it after `=`, for example `--agent pi=openrouter/<model>`. The card shows which agent did the work.
 

@@ -246,7 +246,7 @@ const TOOLS = [
         title: { type: "string", description: "Short summary title of the memory or handoff note." },
         content: { type: "string", description: "Concrete details: what was done, what remains, decisions made, or conventions to follow." },
         scope: { type: "string", enum: ["task", "workspace", "user"], description: "Default 'workspace'. Use 'task' for one-off handoffs and 'user' for cross-project preferences." },
-        workspace: { type: "string", description: "Project slug or repository name (e.g. fruit-slice or owner/repo)." },
+        workspace: { type: "string", description: "Project slug or repository name (e.g. my-app or owner/repo)." },
         category: {
           type: "string",
           enum: ["handoff", "convention", "architecture", "preference", "rejected_approach", "verification", "general"],

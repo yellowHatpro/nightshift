@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import type { BoardCard, Workspace } from "../api";
 
 export interface ProjectItem {
-  /** Stable identifier: workspace slug ("owner/repo") or local repository name ("fruit-slice"). */
+  /** Stable identifier: workspace slug ("owner/repo") or local repository name ("my-app"). */
   key: string;
-  /** Short display title (e.g. "fruit-slice"). */
+  /** Short display title (e.g. "my-app"). */
   label: string;
-  /** Full GitHub slug when attached (e.g. "owner/fruit-slice"). */
+  /** Full GitHub slug when attached (e.g. "owner/my-app"). */
   slug?: string;
   /** Connected or configured Local Runner repository folder name. */
   repositoryName?: string;

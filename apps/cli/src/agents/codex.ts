@@ -30,8 +30,8 @@ export const codex: Agent = {
       "--json",
       "--ephemeral",
       // Codex has its own sandbox. Commands can write only in the copy, and they have no network.
+      // Live web search is opt-in (--search), so omitting it keeps web search disabled.
       "--sandbox=workspace-write",
-      "--web-search=disabled",
       // This also turns off the MCP servers of the user. The login stays.
       "--ignore-user-config",
       `--output-schema=${schema}`,
