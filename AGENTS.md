@@ -237,7 +237,7 @@ No task may block the others (no starvation):
 | :--- | :--- | :--- |
 | D1 | Ask the user for an allowance for each agent, and track the short window and the weekly limit | Built (tokens that the agents report) |
 | D2 | Support any mix of agents; do not assume a fixed set | Decided |
-| D3 | Keeping the computer awake is the user's responsibility and out of scope for the hackathon | Decided |
+| D3 | Keeping the computer awake is the user's responsibility and out of scope for now | Decided |
 | D4 | Agents run on the user's computer; Sprites do control and verification | Built. The second test run on the worker is off by default (`--check-on-worker`), because it sends the code to the worker |
 | D5 | One adapter for each agent | Built (Claude Code, Codex, OpenCode, Pi); Proposed (Antigravity) |
 | D6 | Focus the first version on one job: fix a repository issue and stage a tested draft PR | Proposed |
@@ -301,6 +301,6 @@ Remove an item when its fix and regression test land.
 | **3. The night** (code complete) | Preparation questions, the six board columns, task selection, time limits, parallel tasks | A slow task and a blocked task do not stop the other tasks |
 | **4. Quota and handoff** (code complete) | Allowance setup, quota ledger, second adapter, handoff note | A task moves from one agent to another at the allowance and still passes |
 | **5. Reliability** | Fix the reliability and function gaps; update dependencies with known vulnerabilities | `npm test` passes repeatedly with no network |
-| **6. Deploy and demo** | Deploy both Sprites, connect the runner, rehearse | The demo below works from start to finish |
+| **6. Deploy and prove** | Deploy both Sprites, connect the runner, do a full night | The example below works from start to finish |
 
-**Hackathon demo:** The user hands a set of tasks to Nightshift from Claude Code, answers its questions, and approves the board. During the night, one agent reaches its allowance and the other continues from the handoff note. One slow task moves to **Needs more time**, and the others continue. The worker Sprite runs the tests. In the morning, the board shows tested draft PRs, one choice to review, and one action that waits for approval.
+**Example night:** The user hands a set of tasks to Nightshift from Claude Code, answers its questions, and approves the board. During the night, one agent reaches its allowance and the other continues from the handoff note. One slow task moves to **Needs more time**, and the others continue. The worker Sprite runs the tests. In the morning, the board shows tested draft PRs, one choice to review, and one action that waits for approval.

@@ -2,7 +2,7 @@
 
 **Hand over tasks before you sleep. Wake up to tested results and a short list of decisions.**
 
-Nightshift is a general-purpose autonomous execution platform built for **Fly.io Hack-mas 2026**. Its core abstraction is a **Job**, not a conversation: a user declares an objective, budget, connector permissions, and approval policy; Nightshift decomposes it into a bounded task DAG, executes work across an isolated **Two-Sprite** architecture on Fly.io Sprites, checkpoints state before write tasks, verifies outputs with deterministic checks + an independent critic, and shows everything on one live **board**.
+Nightshift is a general-purpose autonomous execution platform. Its core abstraction is a **Job**, not a conversation: a user declares an objective, budget, connector permissions, and approval policy; Nightshift decomposes it into a bounded task DAG, executes work across an isolated **Two-Sprite** architecture on Fly.io Sprites, checkpoints state before write tasks, verifies outputs with deterministic checks + an independent critic, and shows everything on one live **board**.
 
 ---
 

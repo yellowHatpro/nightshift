@@ -777,7 +777,7 @@ export function createApiApp(deps: ApiDeps): Hono {
     return c.json({ accepted: true, jobId: job.id }, 202);
   });
 
-  // Safe interactive security & policy drill for Hack-mas judges (never calls live APIs)
+  // Safe interactive security & policy drill (never calls live APIs)
   app.post("/api/drill/security", async (c) => {
     // The drill restores a worker checkpoint, so it would erase the work of a running job.
     if (buildBoard(db).counts.working > 0) {

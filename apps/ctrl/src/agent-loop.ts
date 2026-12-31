@@ -563,7 +563,7 @@ export async function retryWithBackoff(fn, { maxRetries = 3, baseDelayMs = 5 } =
           { query: `cloud agent sandbox architecture isolation checkpoints ${job.objective}` },
           job.allowedConnectors,
         );
-        const notes = `# Track A — Sandbox Isolation & Checkpointing\n\n## Key Findings\n- **Fly.io Sprites** run on hardware-isolated Firecracker microVMs with up to 100GB persistent ext4 disk and sub-second filesystem checkpoints (~300ms–1s).\n- **Zero-Secret Connectors:** API credentials stay in the Fly control plane and are injected at \`http://sprite.internal/v1/gateway/...\` with deny-by-default endpoint policies.\n- **Two-Sprite Security Boundary:** Separating trusted control plane (holding connectors) from untrusted worker execution prevents prompt-injected code from abusing gateway tokens.\n\n## Sources\n- https://fly.io/docs/sprites/\n- https://fly.io/hackmas/\n\n## Connector Metadata\n- Search mode: \`${searchRes.mode}\` (status ${searchRes.status})\n`;
+        const notes = `# Track A — Sandbox Isolation & Checkpointing\n\n## Key Findings\n- **Fly.io Sprites** run on hardware-isolated Firecracker microVMs with up to 100GB persistent ext4 disk and sub-second filesystem checkpoints (~300ms–1s).\n- **Zero-Secret Connectors:** API credentials stay in the Fly control plane and are injected at \`http://sprite.internal/v1/gateway/...\` with deny-by-default endpoint policies.\n- **Two-Sprite Security Boundary:** Separating trusted control plane (holding connectors) from untrusted worker execution prevents prompt-injected code from abusing gateway tokens.\n\n## Sources\n- https://fly.io/docs/sprites/\n- https://fly.io/docs/\n\n## Connector Metadata\n- Search mode: \`${searchRes.mode}\` (status ${searchRes.status})\n`;
         await recordArtifact(
           "artifacts/track-architecture.md",
           notes,
@@ -588,7 +588,7 @@ export async function retryWithBackoff(fn, { maxRetries = 3, baseDelayMs = 5 } =
           { query: `agent sandbox pricing sleep to zero developer experience 2026` },
           job.allowedConnectors,
         );
-        const notes = `# Track B — Economics, DX & Market Positioning\n\n## Key Findings\n- **Sleep-to-Zero Compute:** Sprites auto-sleep after ~30s idle ($0 compute while asleep; ~$0.02/GB-month cold disk), eliminating idle VM burn for overnight personal agents.\n- **Pre-installed Multi-Runtime DX:** Every Sprite ships with Claude Code, Codex, Gemini CLI, and Pi pre-installed alongside Node 22 and Python 3.13.\n- **Differentiation Gap:** Coding agents (Devin, Codex Cloud, Jules) stay locked to engineering PRs; general browser agents lack verifiable contracts and zero-trust connectors.\n\n## Sources\n- https://fly.io/hackmas/\n- https://github.com/superfly/sprites-js\n\n## Connector Metadata\n- Search mode: \`${searchRes.mode}\` (status ${searchRes.status})\n`;
+        const notes = `# Track B — Economics, DX & Market Positioning\n\n## Key Findings\n- **Sleep-to-Zero Compute:** Sprites auto-sleep after ~30s idle ($0 compute while asleep; ~$0.02/GB-month cold disk), eliminating idle VM burn for overnight personal agents.\n- **Pre-installed Multi-Runtime DX:** Every Sprite ships with Claude Code, Codex, Gemini CLI, and Pi pre-installed alongside Node 22 and Python 3.13.\n- **Differentiation Gap:** Coding agents (Devin, Codex Cloud, Jules) stay locked to engineering PRs; general browser agents lack verifiable contracts and zero-trust connectors.\n\n## Sources\n- https://fly.io/docs/\n- https://github.com/superfly/sprites-js\n\n## Connector Metadata\n- Search mode: \`${searchRes.mode}\` (status ${searchRes.status})\n`;
         await recordArtifact(
           "artifacts/track-economics.md",
           notes,
@@ -637,7 +637,7 @@ Autonomous AI execution in 2026 has shifted from synchronous chat sessions to ba
 
 ## Verified Citations
 - Fly.io Sprites Documentation: https://fly.io/docs/sprites/
-- Fly.io Hack-mas 2026 Platform Overview: https://fly.io/hackmas/
+- Fly.io documentation: https://fly.io/docs/
 - Official Sprites JavaScript SDK: https://github.com/superfly/sprites-js
 
 ---
