@@ -174,7 +174,7 @@ export function createApiApp(deps: ApiDeps): Hono {
       }
     }
     // Without a password, accept only loopback host names. This stops DNS rebinding.
-    const open = isRead && c.req.path !== "/api/github/repos" ? config.publicView : config.publicDemo;
+    const open = isRead && !c.req.path.startsWith("/api/github/") ? config.publicView : config.publicDemo;
     if (open && config.publicDemo && !isLoopbackOrigin(`http://${c.req.header("host") ?? ""}`)) {
       return c.json({ error: "Open this address with 127.0.0.1 or localhost" }, 403);
     }
@@ -350,6 +350,24 @@ export function createApiApp(deps: ApiDeps): Hono {
   });
 
   // Workspaces & Interactive Pre-Shift Triage (Milestone 2).
+  // Fetch the current issue only on request. The saved task remains the original triage snapshot.
+  app.get("/api/github/issues/:jobId", async (c) => {
+    const job = db.getJob(c.req.param("jobId"));
+    const ref = job?.externalRef;
+    if (!job || ref?.provider !== "github" || !/^[\w-]+\/[\w.-]+$/.test(ref.workspace) ||
+        !/^[1-9]\d*$/.test(ref.externalId) || ["..", "."].includes(ref.workspace.split("/")[1])) {
+      return c.json({ error: "No GitHub issue for this task" }, 404);
+    }
+    const endpoint = `/repos/${ref.workspace}/issues/${ref.externalId}`;
+    const res = await connectors.callConnector("github", "GET", endpoint, undefined, job.allowedConnectors);
+    const issue = z.object({ body: z.string().nullable() }).safeParse(res.data);
+    if (!res.ok || res.mode === "simulated" || !issue.success) {
+      return c.json({ error: "Could not load the full issue from GitHub" }, 502);
+    }
+    c.header("Cache-Control", "no-store");
+    return c.json({ body: issue.data.body ?? "" });
+  });
+
   app.get("/api/github/repos", async (c) => {
     const res = await connectors.callConnector("github", "GET", "/user/repos?sort=updated&per_page=30", undefined, [
       { connector: "github", allowedEndpoints: ["GET /user/repos*"], blockedEndpoints: [] },

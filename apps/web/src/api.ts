@@ -258,6 +258,7 @@ export const api = {
   ),
   board: () => request<Board>("GET", "/api/board"),
   health: () => request<Health>("GET", "/api/health"),
+  issueBody: (id: string) => request<{ body: string }>("GET", `/api/github/issues/${encodeURIComponent(id)}`),
   githubRepos: () => request<{ repos: Array<{ fullName: string; name: string; openIssuesCount: number; private: boolean; updatedAt: string }> }>("GET", "/api/github/repos"),
   removeWorkspace: (id: string) => request("DELETE", `/api/workspaces/${encodeURIComponent(id)}`),
   startSelected: (ids: string[]) => request("POST", "/api/night/start-selected", ids),

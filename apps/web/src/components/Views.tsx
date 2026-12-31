@@ -1,3 +1,4 @@
+import { Markdown } from "./Markdown";
 import { FileText, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { api, type Artifact, type BoardCard, type MemoryRecord } from "../api";
@@ -177,7 +178,9 @@ export function Files({ version, query, onOpen }: { version: number; query: stri
             Open task
           </button>
         </header>
-        <pre>{file.contentPreview || "This file has no preview."}</pre>
+        {file.kind === "markdown" && file.contentPreview
+          ? <Markdown text={file.contentPreview} />
+          : <pre>{file.contentPreview || "This file has no preview."}</pre>}
       </section>
     </div>
   );

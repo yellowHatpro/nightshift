@@ -75,3 +75,25 @@ test("batch approval rechecks policy and sends only selected pending reversible 
   assert.deepEqual(calls[0], ["github", "POST", "/repos/acme/app/issues/1/labels", label, job.allowedConnectors]);
   for (const id of ["later", "draft", "comment", "close", "mixed"]) assert.equal(db.getStagedAction(id).status, "PENDING_APPROVAL");
 });
+
+test("full issue reader requires authentication, uses the job grant and leaves the saved excerpt intact", async () => {
+  const body = "## Details\n" + "a".repeat(700);
+  const calls = [];
+  const { db, scheduler, app, call } = fixture(async (...args) => {
+    calls.push(args);
+    return { ok: true, mode: "sprite_gateway", data: { body, extra: "ignored" } };
+  });
+  const { job } = scheduler.createAndDispatchJob({
+    title: "Read issue", objective: "Saved excerpt", hold: true,
+    externalRef: { provider: "github", workspace: "acme/app", externalId: "17" },
+    allowedConnectors: [{ connector: "github", allowedEndpoints: ["GET /repos/acme/app/issues*"], blockedEndpoints: [] }],
+  });
+  const route = "/api/github/issues/" + job.id;
+  assert.equal((await app.request(route)).status, 401);
+  assert.equal((await call("/api/github/issues/missing")).status, 404);
+  const result = await call(route);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await result.json(), { body });
+  assert.deepEqual(calls, [["github", "GET", "/repos/acme/app/issues/17", undefined, job.allowedConnectors]]);
+  assert.equal(db.getJob(job.id).objective, "Saved excerpt");
+});
