@@ -82,7 +82,7 @@ In the morning, look at the branch with `git switch nightshift/<task>`, then mer
 
 **A second test run on the worker:** Add `--check-on-worker` to run the tests again on the worker, which has no login and no network. This sends the files of the branch to your worker. The tests must not need an installation.
 
-By default, the runner uses `npm ci` and `npm test`. Set other commands with `--setup` and `--test`. See `nightshift runner --help` for all options. The tests run on your computer with your permissions, so offer only repositories that you trust.
+Without `--agent`, the runner tries all installed adapters in order and skips any that require an unavailable OS sandbox. Specify `--agent` to restrict which plans can be used. The runner detects Node, pytest, Go, Rust and Godot smoke tests. A repository's `.nightshift.json` can override defaults with strings such as `{"setup":"npm ci","test":"npm test"}`. Command-line flags take priority. Supply `--setup` or `--test` once for all repositories or repeat each flag in `--repo` order, using an empty string to skip that step. See `nightshift runner --help` for all options. The tests run on your computer with your permissions, so offer only repositories that you trust.
 
 **OpenCode and Pi:** These agents have no sandbox, so Nightshift starts them in the macOS sandbox. They can write only in the copy, in a temporary folder, and in their own login files. They cannot read common key folders, such as `~/.ssh`. They can read your other files, and they have network access, because they must reach their model. Nightshift does not load your personal skills, instructions, extensions, or MCP servers for them, so these do not go to the model. On other systems, the runner stops, unless you accept the risk with `--no-sandbox`.
 
@@ -101,7 +101,17 @@ All workflows run on the **same DAG engine** using declarative JSON packs in `ca
 Nightshift is **headless-first**: the Web UI is one Kanban board, while day-to-day delegation happens in plain English inside whichever coding agent you already use.
 
 ### 1. Connect the MCP Server (`apps/mcp`)
-Print the exact config for your machine:
+After building the workspaces, sign in and configure installed clients. Replace the example origin with your control service.
+
+```bash
+nightshift login --url https://example.com
+nightshift setup-mcp --install
+nightshift doctor
+```
+
+Login checks the password and saves it in plaintext in `~/.config/nightshift/config.json` with owner-only access (0600). CLI and MCP share this file. Environment settings take precedence. Changing the URL disables reuse of the saved password for a different server. Installation uses Claude Code and Codex's MCP commands and updates OpenCode and Antigravity JSON settings. Restart your client after installation.
+
+For manual configuration, print the settings with
 ```bash
 node apps/cli/dist/index.js setup-mcp
 ```

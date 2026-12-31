@@ -20,7 +20,7 @@ const MACOS_PROFILE = `(version 1)
 (deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))`;
 
 const PRIVATE = [
-  ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".netrc", ".npmrc", ".git-credentials", ".config/gh", ".config/gcloud",
+  ".config/nightshift", ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".netrc", ".npmrc", ".git-credentials", ".config/gh", ".config/gcloud",
   ".claude", ".claude.json", ".codex", ".agents", ".kiro", ".gemini", ".pi/agent/auth.json", ".pi/agent/sessions", ".local/share/opencode", ".config/opencode",
   ".zsh_history", ".bash_history", "Library/Keychains", "Library/Application Support", "Library/Cookies",
 ];

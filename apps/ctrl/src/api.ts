@@ -179,7 +179,7 @@ export function createApiApp(deps: ApiDeps): Hono {
       return c.json({ error: "Open this address with 127.0.0.1 or localhost" }, 403);
     }
 
-    if (open) return next();
+    if (open && c.req.path !== "/api/auth/check") return next();
 
     const token = (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
     const client = getClient(c);
@@ -201,6 +201,8 @@ export function createApiApp(deps: ApiDeps): Hono {
     console.error("[nightshift-ctrl]", err);
     return c.json({ error: "Nightshift could not complete the request" }, 500);
   });
+
+  app.post("/api/auth/check", (c) => c.json({ ok: true }));
 
   app.get("/api/live", (c) => c.json({ ok: true }));
 

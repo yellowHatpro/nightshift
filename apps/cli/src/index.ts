@@ -2,14 +2,18 @@
 import process from "node:process";
 import { startRunner } from "./runner.js";
 
-const BASE_URL = (process.env.NIGHTSHIFT_URL ?? "http://127.0.0.1:8080").replace(/\/$/, "");
-const AUTH_TOKEN = process.env.NIGHTSHIFT_PASSWORD ?? "";
+import { loadConfig, login } from "./config.js";
+import { doctor, server, setupMcp } from "./setup.js";
+
+const { url: BASE_URL, password: AUTH_TOKEN } = process.argv[2] === "login" ? { url: "", password: "" } : loadConfig();
+
 
 async function apiFetch<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (AUTH_TOKEN) headers.Authorization = `Bearer ${AUTH_TOKEN}`;
   const res = await fetch(`${BASE_URL}${path}`, {
     method,
+    redirect: "error",
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -47,7 +51,9 @@ function printHelp(): void {
 
 Usage:
   nightshift run "<objective>" [--title "..."] [--repo <name>] [--domain engineering|research|content] [--budget 1.5] [--approve-plan] [--hold] [--simulate-rollback] [--wait]
-  nightshift runner --agent <name>   Let Nightshift change code in your repositories. See: nightshift runner --help
+  nightshift login --url <url>       Save a verified Nightshift login
+  nightshift doctor                  Check services, agents, sandbox and MCP
+  nightshift runner [--agent <name>]   Let Nightshift change code in your repositories. See: nightshift runner --help
   nightshift batch                   Queue the 3-workflow Nightshift demo batch
   nightshift start                   Start all tasks that wait on the board
   nightshift board                   Show Kanban status board of all jobs
@@ -57,7 +63,7 @@ Usage:
   nightshift reject <action-id>      Reject a staged external action
   nightshift memory [query]          Search Shared Memory across jobs
   nightshift drill                   Run the two-Sprite security & checkpoint rollback drill
-  nightshift setup-mcp               Print ready-to-paste MCP config for Claude Code, Codex, and Antigravity
+  nightshift setup-mcp [--install]   Print MCP settings or configure installed clients
 
 Environment:
   NIGHTSHIFT_URL       Control plane URL (default: http://127.0.0.1:8080)
@@ -235,26 +241,7 @@ async function cmdStatus(jobId: string, jsonOut: boolean): Promise<void> {
 }
 
 function printMcpSetup(): void {
-  const mcpPath = `${process.cwd()}/apps/mcp/dist/index.js`;
-  console.log(`Add Nightshift to Claude Code, Codex, or Antigravity (MCP stdio):
-
-{
-  "mcpServers": {
-    "nightshift": {
-      "command": "node",
-      "args": ["${mcpPath}"],
-      "env": {
-        "NIGHTSHIFT_URL": "${BASE_URL}"
-      }
-    }
-  }
-}
-
-Once connected, just talk naturally in Claude / Codex / AGY:
-  "Work on these overnight with Nightshift: fix the retry bug in src/retry.mjs,
-   research top cloud agent sandboxes, and draft a launch thread from the results."
-  "What's in my Nightshift morning briefing?"
-  "Approve the staged Draft PR from Nightshift."`);
+  console.log(JSON.stringify({ mcpServers: { nightshift: { command: process.execPath, args: [server] } } }, null, 2));
 }
 
 async function main(): Promise<void> {
@@ -312,8 +299,15 @@ async function main(): Promise<void> {
         console.log(JSON.stringify(res, null, 2));
         break;
       }
+      case "login":
+        await login(flags.url);
+        break;
+      case "doctor":
+        await doctor();
+        break;
       case "setup-mcp":
-        printMcpSetup();
+        if (flags.install) await setupMcp(true);
+        else printMcpSetup();
         break;
       case "-h":
       case "--help":

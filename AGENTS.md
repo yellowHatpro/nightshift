@@ -255,6 +255,8 @@ No task may block the others (no starvation):
 | D18 | Triage analysis runs deterministically locally first (with content-fingerprint caching and $0 cost), with optional LLM enrichment gated by the shift resource budget | Built (Milestone 2) |
 | D19 | Deterministic `ResourceGovernor` enforces a configurable 20% daytime reserve + 5% checkpoint/reporting headroom by default, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and explicit `reported` vs `estimated` accounting without assuming outside-Nightshift visibility | Built (Milestone 3) |
 
+The CLI and MCP share a local Nightshift login. The runner detects installed adapters when no agent is specified and resolves setup and test commands separately for each trusted repository.
+
 **Open questions**
 - Can each agent run unattended, what usage data does it give, and how does it report a limit?
 - Which time limits, extension length, and number of parallel tasks work well in practice?

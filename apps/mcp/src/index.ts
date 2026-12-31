@@ -7,8 +7,10 @@
 import process from "node:process";
 import readline from "node:readline";
 
-const BASE_URL = (process.env.NIGHTSHIFT_URL ?? "http://127.0.0.1:8080").replace(/\/$/, "");
-const AUTH_TOKEN = process.env.NIGHTSHIFT_PASSWORD ?? "";
+import { loadConfig } from "../../cli/dist/config.js";
+
+const { url: BASE_URL, password: AUTH_TOKEN } = loadConfig();
+
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -273,6 +275,7 @@ async function apiFetch(method: string, path: string, body?: unknown): Promise<u
   if (AUTH_TOKEN) headers.Authorization = `Bearer ${AUTH_TOKEN}`;
   const res = await fetch(`${BASE_URL}${path}`, {
     method,
+    redirect: "error",
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
