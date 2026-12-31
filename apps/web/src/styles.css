@@ -305,10 +305,25 @@ textarea { resize: vertical; }
 .split-main header { flex: none; display: flex; align-items: center; justify-content: space-between; height: 42px; padding: 0 12px 0 20px; }
 .split-main pre { flex: 1; overflow-y: auto; padding: 4px 20px 24px; color: var(--text-2); }
 .memories { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 16px; }
-.memories li { display: grid; gap: 2px; padding: 12px 0; border-top: 1px solid var(--line); }
+.memories li { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line); }
 .memories b { font-weight: 500; }
-.memories p { max-width: 86ch; color: var(--text-2); overflow-wrap: anywhere; user-select: text; }
+.memories p { max-width: 86ch; color: var(--text-2); overflow-wrap: anywhere; user-select: text; white-space: pre-wrap; }
 .memories small { font-size: 12px; }
+.mem-hub { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.mem-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px 6px; }
+.mem-note { flex: none; padding: 0 16px 10px; font-size: 12px; max-width: 92ch; }
+.mem-form { flex: none; margin: 0 16px 12px; padding: 12px; border-radius: 10px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); }
+.mem-head { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.mem-edit { display: grid; gap: 8px; max-width: 760px; }
+.pill { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 99px; background: var(--fill); color: var(--text-2); font-size: 11px; font-weight: 500; }
+.pill-muted { background: rgba(255, 255, 255, 0.04); color: var(--text-3); text-transform: capitalize; }
+.shift-bar { flex: none; display: grid; gap: 6px; padding: 2px 14px 10px; }
+.shift-track { display: flex; height: 5px; border-radius: 99px; background: var(--fill); overflow: hidden; }
+.seg { height: 100%; transition: width 220ms ease; }
+.seg-accepted { background: var(--green); }
+.seg-verified { background: rgba(152, 196, 154, 0.5); }
+.seg-working { background: var(--yellow); }
+.shift-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 
 /* Task */
 .task { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 248px; border-top: 1px solid var(--line); }

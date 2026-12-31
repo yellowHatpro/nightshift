@@ -8,16 +8,14 @@ export const AGING_STEP_MS = 60 * 60 * 1000;
 const PRIORITY_RANK = { high: 0, normal: 1, low: 2 } as const;
 
 /**
- * A draft pull request can be closed with no effect on the repository.
- * Every other external write is treated as not easy to undo.
+ * A draft pull request or reversible GitHub issue label can be undone cleanly with no code mutation.
+ * Every other external write (comments, closures, merges, edits) is treated as not easy to undo.
  */
 export function isEasyToUndo(action: Pick<StagedAction, "connector" | "method" | "endpoint" | "payloadPreview">): boolean {
-  return (
-    action.connector === "github" &&
-    action.method === "POST" &&
-    /^\/repos\/[^/]+\/[^/]+\/pulls$/.test(action.endpoint) &&
-    action.payloadPreview.draft === true
-  );
+  if (action.connector !== "github" || action.method !== "POST") return false;
+  if (/^\/repos\/[^/]+\/[^/]+\/pulls$/.test(action.endpoint) && action.payloadPreview.draft === true) return true;
+  if (/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/labels$/.test(action.endpoint)) return true;
+  return false;
 }
 
 /** Returns the board column for a job, or null when the job is not shown on the board. */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkMorningCutoff, computeEffectiveAllowance } from "../packages/core/dist/index.js";
+import { boardColumn, checkMorningCutoff, computeEffectiveAllowance, isEasyToUndo } from "../packages/core/dist/index.js";
 import { AgentLimits } from "../apps/ctrl/dist/agent-limits.js";
 import { CapabilityRegistry } from "../apps/ctrl/dist/capabilities.js";
 import { ConnectorGateway } from "../apps/ctrl/dist/connectors/index.js";
@@ -251,5 +251,93 @@ test("ResourceGovernor enforces default 20% daytime reserve, 5% checkpoint headr
   const summary = governor.summary(["OpenCode"], () => 0, t0);
   assert.equal(summary.phaseUsage24h.discovery.reportedTokens, 2_000);
   assert.match(summary.visibilityNotice, /cannot observe daytime subscription usage/);
+  db.close();
+});
+
+test("Reversible GitHub triage labels count as easy to undo, while comments and closures remain needs_you", () => {
+  const labelAction = {
+    connector: "github",
+    method: "POST",
+    endpoint: "/repos/acme/app/issues/6/labels",
+    payloadPreview: { labels: ["nightshift-triaged"] },
+    status: "PENDING_APPROVAL",
+  };
+  const commentAction = {
+    connector: "github",
+    method: "POST",
+    endpoint: "/repos/acme/app/issues/6/comments",
+    payloadPreview: { body: "Checking in" },
+    status: "PENDING_APPROVAL",
+  };
+  assert.equal(isEasyToUndo(labelAction), true);
+  assert.equal(isEasyToUndo(commentAction), false);
+
+  const completed = { status: "COMPLETED", choices: [] };
+  assert.equal(boardColumn(completed, [labelAction]), "done");
+  assert.equal(boardColumn(completed, [commentAction]), "needs_you");
+});
+
+test("Scoped cross-agent memory isolates workspaces, shares user-wide memories, supports promote/edit/delete", () => {
+  const { db } = makeTriageHarness();
+  const now = new Date().toISOString();
+
+  db.insertMemory({
+    id: "mem_a",
+    namespace: "fruit-slice",
+    title: "Godot smoke test command",
+    content: "Always run godot --headless --path . --script res://scripts/tests/smoke_test.gd",
+    sourceJobId: "job_1",
+    tags: ["godot", "tests"],
+    scope: "workspace",
+    workspace: "acme/fruit-slice",
+    category: "convention",
+    sourceAgent: "OpenCode",
+    confidence: 0.9,
+    createdAt: now,
+  });
+  db.insertMemory({
+    id: "mem_b",
+    namespace: "other-app",
+    title: "Other repo pytest rule",
+    content: "Run pytest -q on other-app",
+    sourceJobId: "job_2",
+    tags: ["pytest"],
+    scope: "workspace",
+    workspace: "acme/other-app",
+    category: "convention",
+    sourceAgent: "Claude Code",
+    confidence: 0.9,
+    createdAt: now,
+  });
+  db.insertMemory({
+    id: "mem_u",
+    namespace: "user",
+    title: "Keep diffs minimal",
+    content: "Prefer small focused diffs without unrelated reformatting.",
+    sourceJobId: "manual",
+    tags: ["style"],
+    scope: "user",
+    category: "preference",
+    sourceAgent: "You",
+    confidence: 1.0,
+    createdAt: now,
+  });
+
+  // Searching inside fruit-slice returns fruit-slice + user-wide, NOT other-app
+  const fruitHits = db.searchMemories("godot pytest diffs", 10, { workspace: "fruit-slice" });
+  assert.ok(fruitHits.some((m) => m.id === "mem_a"));
+  assert.ok(fruitHits.some((m) => m.id === "mem_u"));
+  assert.ok(!fruitHits.some((m) => m.id === "mem_b"), "must not leak another workspace's memory");
+
+  // Promote & edit refreshes FTS index
+  const updated = db.updateMemory("mem_a", { scope: "user", content: "Updated smoke test guideline for all Godot repos" });
+  assert.equal(updated.scope, "user");
+  const afterEdit = db.searchMemories("guideline", 10, { workspace: "other-app" });
+  assert.ok(afterEdit.some((m) => m.id === "mem_a"), "promoted user memory becomes visible across workspaces");
+
+  // Delete removes from both table and FTS
+  assert.equal(db.deleteMemory("mem_a"), true);
+  assert.equal(db.getMemory("mem_a"), null);
+  assert.ok(!db.searchMemories("guideline", 10).some((m) => m.id === "mem_a"));
   db.close();
 });

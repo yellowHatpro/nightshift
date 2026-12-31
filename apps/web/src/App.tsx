@@ -11,7 +11,7 @@ import { PAGES, Sidebar, type Page } from "./components/Sidebar";
 import { TaskDetail } from "./components/TaskDetail";
 import { Files, ListView, Memory, Timeline } from "./components/Views";
 import { Logo } from "./logos";
-import { COLUMNS, duration, MOD, Sign, signOf, SourceMark, Spinner, useAction, workedMs } from "./ui";
+import { COLUMNS, duration, MOD, Sign, signOf, SourceMark, Spinner, tokens, useAction, workedMs } from "./ui";
 
 type View = "board" | "list" | "timeline";
 const VIEWS = [
@@ -312,7 +312,7 @@ export function App() {
               ) : page === "files" ? (
                 <Files version={version} query={query} onOpen={openTask} />
               ) : (
-                <Memory version={version} query={query} />
+                <Memory version={version} query={query} workspace={activeProject?.slug ?? activeProject?.repositoryName} />
               )}
             </>
           ) : projectCards.length === 0 ? (
@@ -353,6 +353,7 @@ export function App() {
                   </select>
                 )}
               </header>
+              <ShiftProgress cards={cards} agents={board?.agents ?? []} />
               <Morning cards={cards} now={now} />
               {view === "list" ? (
                 <ListView cards={cards} now={now} onOpen={openTask} />
@@ -461,6 +462,48 @@ function Night({ board }: { board: Board }) {
           {active ? `Add ${board.ready} to this night` : "Start the night"}
         </button>
       )}
+    </div>
+  );
+}
+
+/** Compact live shift progress bar & active agent usage summary above the Kanban board. */
+function ShiftProgress({ cards, agents }: { cards: BoardCard[]; agents: Board["agents"] }) {
+  if (cards.length === 0) return null;
+  const total = cards.length;
+  const accepted = cards.filter((c) => c.acceptance === "ACCEPTED").length;
+  const verifiedPending = cards.filter((c) => c.status === "COMPLETED" && c.acceptance !== "ACCEPTED").length;
+  const workingCount = cards.filter((c) => c.column === "working").length;
+  const queuedCount = cards.filter((c) => c.column === "tonight").length;
+  const reviewCount = cards.filter((c) => c.column === "attention" || c.column === "needs_you").length;
+  const pct = (n: number) => `${(n / total) * 100}%`;
+  const liveAgents = agents.filter((a) => a.connected);
+
+  return (
+    <div className="shift-bar" aria-label="Shift progress">
+      <div className="shift-track" role="img" aria-label={`${accepted} accepted, ${verifiedPending} verified pending review, ${workingCount} working of ${total} tasks`}>
+        {accepted > 0 && <span className="seg seg-accepted" style={{ width: pct(accepted) }} />}
+        {verifiedPending > 0 && <span className="seg seg-verified" style={{ width: pct(verifiedPending) }} />}
+        {workingCount > 0 && <span className="seg seg-working" style={{ width: pct(workingCount) }} />}
+      </div>
+      <div className="shift-meta">
+        <span>
+          <b>{accepted + verifiedPending}/{total}</b> verified
+          {accepted > 0 && ` (${accepted} accepted)`}
+          {workingCount > 0 && ` · ${workingCount} working`}
+          {queuedCount > 0 && ` · ${queuedCount} tonight`}
+          {reviewCount > 0 && ` · ${reviewCount} need review`}
+        </span>
+        {liveAgents.length > 0 && (
+          <span className="muted">
+            {liveAgents
+              .map((a) => {
+                const max = a.effectiveAllowance?.fiveHours?.usableMax;
+                return `${a.name}: ${tokens(a.used.fiveHours)}${max ? `/${tokens(max)}` : ""} tok`;
+              })
+              .join(" · ")}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

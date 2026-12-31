@@ -377,6 +377,20 @@ export const VerificationReportSchema = z.object({
 });
 export type VerificationReport = z.infer<typeof VerificationReportSchema>;
 
+export const MemoryScopeSchema = z.enum(["task", "workspace", "user"]);
+export type MemoryScope = z.infer<typeof MemoryScopeSchema>;
+
+export const MemoryCategorySchema = z.enum([
+  "handoff",
+  "convention",
+  "architecture",
+  "preference",
+  "rejected_approach",
+  "verification",
+  "general",
+]);
+export type MemoryCategory = z.infer<typeof MemoryCategorySchema>;
+
 export const MemoryRecordSchema = z.object({
   id: z.string(),
   namespace: z.string(),
@@ -384,9 +398,42 @@ export const MemoryRecordSchema = z.object({
   content: z.string(),
   sourceJobId: z.string(),
   tags: z.array(z.string()).default([]),
+  scope: MemoryScopeSchema.default("workspace"),
+  /** Project/workspace slug or repository name when scope is "workspace" or "task". */
+  workspace: z.string().max(160).optional(),
+  category: MemoryCategorySchema.default("general"),
+  /** Agent or client that contributed this memory (e.g. "OpenCode", "Claude Code", "You"). */
+  sourceAgent: z.string().max(60).optional(),
+  confidence: z.number().min(0).max(1).default(0.8),
   createdAt: z.string(),
+  updatedAt: z.string().optional(),
 });
 export type MemoryRecord = z.infer<typeof MemoryRecordSchema>;
+
+export const CreateMemoryInputSchema = z.object({
+  title: z.string().min(2).max(160),
+  content: z.string().min(3).max(4000),
+  scope: MemoryScopeSchema.default("workspace"),
+  workspace: z.string().max(160).optional(),
+  category: MemoryCategorySchema.default("general"),
+  namespace: z.string().min(1).max(60).optional(),
+  sourceAgent: z.string().max(60).optional(),
+  sourceJobId: z.string().max(60).optional(),
+  tags: z.array(z.string().min(1).max(40)).max(12).default([]),
+  confidence: z.number().min(0).max(1).default(0.85),
+});
+export type CreateMemoryInput = z.infer<typeof CreateMemoryInputSchema>;
+
+export const UpdateMemoryInputSchema = z.object({
+  title: z.string().min(2).max(160).optional(),
+  content: z.string().min(3).max(4000).optional(),
+  scope: MemoryScopeSchema.optional(),
+  workspace: z.string().max(160).nullish(),
+  category: MemoryCategorySchema.optional(),
+  tags: z.array(z.string().min(1).max(40)).max(12).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+});
+export type UpdateMemoryInput = z.infer<typeof UpdateMemoryInputSchema>;
 
 export const JobEventSchema = z.object({
   id: z.number().int().optional(),

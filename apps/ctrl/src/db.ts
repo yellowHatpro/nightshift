@@ -81,6 +81,7 @@ export class NightshiftDB {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.migrate();
     this.addMissingJobColumns();
+    this.addMissingMemoryColumns();
   }
 
   private migrate(): void {
@@ -345,6 +346,24 @@ export class NightshiftDB {
     };
     for (const [name, type] of Object.entries(columns)) {
       if (!existing.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
+    }
+  }
+
+  /** Adds scoped memory columns that older databases do not have. */
+  private addMissingMemoryColumns(): void {
+    const existing = new Set(
+      (this.db.prepare("PRAGMA table_info(memories)").all() as Array<{ name: string }>).map((c) => c.name),
+    );
+    const columns: Record<string, string> = {
+      scope: "TEXT NOT NULL DEFAULT 'workspace'",
+      workspace: "TEXT",
+      category: "TEXT NOT NULL DEFAULT 'general'",
+      source_agent: "TEXT",
+      confidence: "REAL NOT NULL DEFAULT 0.8",
+      updated_at: "TEXT",
+    };
+    for (const [name, type] of Object.entries(columns)) {
+      if (!existing.has(name)) this.db.exec(`ALTER TABLE memories ADD COLUMN ${name} ${type}`);
     }
   }
 
@@ -811,13 +830,20 @@ export class NightshiftDB {
     }));
   }
 
-  // ---- Shared Memory (FTS5) ----
+  // ---- Shared Memory (FTS5, Scoped Across Agents & Shifts) ----
 
   insertMemory(mem: MemoryRecord): void {
+    queueMicrotask(() => this.events.emit("change"));
+    const scope = mem.scope ?? "workspace";
+    const category = mem.category ?? "general";
+    const confidence = mem.confidence ?? 0.8;
+    const updatedAt = mem.updatedAt ?? mem.createdAt;
     this.db
       .prepare(
-        `INSERT INTO memories (id, namespace, title, content, source_job_id, tags_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO memories (
+          id, namespace, title, content, source_job_id, tags_json, created_at,
+          scope, workspace, category, source_agent, confidence, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         mem.id,
@@ -827,21 +853,92 @@ export class NightshiftDB {
         mem.sourceJobId,
         JSON.stringify(mem.tags),
         mem.createdAt,
+        scope,
+        mem.workspace ?? null,
+        category,
+        mem.sourceAgent ?? null,
+        confidence,
+        updatedAt,
       );
     this.db
       .prepare(`INSERT INTO memories_fts (memory_id, namespace, title, content, tags) VALUES (?, ?, ?, ?, ?)`)
-      .run(mem.id, mem.namespace, mem.title, mem.content, mem.tags.join(" "));
+      .run(mem.id, mem.namespace, mem.title, mem.content, [...mem.tags, scope, category, mem.workspace ?? ""].filter(Boolean).join(" "));
   }
 
-  searchMemories(query: string, limit = 8): MemoryRecord[] {
+  getMemory(id: string): MemoryRecord | null {
+    const row = this.db.prepare("SELECT * FROM memories WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapMemory(row) : null;
+  }
+
+  updateMemory(id: string, patch: Partial<MemoryRecord>): MemoryRecord | null {
+    const existing = this.getMemory(id);
+    if (!existing) return null;
+    queueMicrotask(() => this.events.emit("change"));
+    const merged: MemoryRecord = {
+      ...existing,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    this.db
+      .prepare(
+        `UPDATE memories SET
+          title = ?, content = ?, scope = ?, workspace = ?, category = ?,
+          tags_json = ?, confidence = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        merged.title,
+        merged.content,
+        merged.scope,
+        merged.workspace ?? null,
+        merged.category,
+        JSON.stringify(merged.tags),
+        merged.confidence,
+        merged.updatedAt ?? merged.createdAt,
+        id,
+      );
+    this.db.prepare("DELETE FROM memories_fts WHERE memory_id = ?").run(id);
+    this.db
+      .prepare(`INSERT INTO memories_fts (memory_id, namespace, title, content, tags) VALUES (?, ?, ?, ?, ?)`)
+      .run(
+        id,
+        merged.namespace,
+        merged.title,
+        merged.content,
+        [...merged.tags, merged.scope, merged.category, merged.workspace ?? ""].filter(Boolean).join(" "),
+      );
+    return this.getMemory(id);
+  }
+
+  deleteMemory(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM memories WHERE id = ?").run(id);
+    this.db.prepare("DELETE FROM memories_fts WHERE memory_id = ?").run(id);
+    if (Number(res.changes) > 0) queueMicrotask(() => this.events.emit("change"));
+    return Number(res.changes) > 0;
+  }
+
+  searchMemories(query: string, limit = 8, options?: { workspace?: string; scope?: MemoryRecord["scope"] }): MemoryRecord[] {
     const cleanTerms = query
       .replace(/[^a-zA-Z0-9\s_-]/g, " ")
       .split(/\s+/)
       .filter((w) => w.length >= 2)
       .slice(0, 8);
 
+    const filterRows = (items: MemoryRecord[]) =>
+      items
+        .filter((m) => {
+          if (options?.scope && m.scope !== options.scope) return false;
+          if (options?.workspace) {
+            if (m.scope === "user") return true;
+            if (!m.workspace) return true;
+            return m.workspace === options.workspace || m.workspace.endsWith(`/${options.workspace}`) || options.workspace.endsWith(`/${m.workspace}`);
+          }
+          return true;
+        })
+        .slice(0, limit);
+
     if (cleanTerms.length === 0) {
-      return this.listMemories(limit);
+      return filterRows(this.listMemories(Math.max(limit * 3, 30)));
     }
 
     const ftsQuery = cleanTerms.map((t) => `"${t}"*`).join(" OR ");
@@ -854,19 +951,31 @@ export class NightshiftDB {
            ORDER BY bm25(memories_fts)
            LIMIT ?`,
         )
-        .all(ftsQuery, limit) as Array<Record<string, unknown>>;
-      if (rows.length > 0) return rows.map((r) => this.mapMemory(r));
+        .all(ftsQuery, Math.max(limit * 3, 24)) as Array<Record<string, unknown>>;
+      const matched = filterRows(rows.map((r) => this.mapMemory(r)));
+      if (matched.length > 0) return matched;
     } catch {
       // Fallback to recent memories if query syntax is unusual
     }
-    return this.listMemories(limit);
+    return filterRows(this.listMemories(Math.max(limit * 3, 30)));
   }
 
-  listMemories(limit = 30): MemoryRecord[] {
+  listMemories(limit = 50, options?: { workspace?: string; scope?: MemoryRecord["scope"] }): MemoryRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM memories ORDER BY created_at DESC LIMIT ?")
-      .all(limit) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapMemory(r));
+      .prepare("SELECT * FROM memories ORDER BY COALESCE(updated_at, created_at) DESC, rowid DESC LIMIT ?")
+      .all(Math.max(limit * 2, 100)) as Array<Record<string, unknown>>;
+    return rows
+      .map((r) => this.mapMemory(r))
+      .filter((m) => {
+        if (options?.scope && m.scope !== options.scope) return false;
+        if (options?.workspace) {
+          if (m.scope === "user") return true;
+          if (!m.workspace) return true;
+          return m.workspace === options.workspace || m.workspace.endsWith(`/${options.workspace}`) || options.workspace.endsWith(`/${m.workspace}`);
+        }
+        return true;
+      })
+      .slice(0, limit);
   }
 
   private mapMemory(r: Record<string, unknown>): MemoryRecord {
@@ -877,7 +986,13 @@ export class NightshiftDB {
       content: String(r.content),
       sourceJobId: String(r.source_job_id),
       tags: JSON.parse(String(r.tags_json)),
+      scope: (r.scope ? String(r.scope) : "workspace") as MemoryRecord["scope"],
+      workspace: r.workspace ? String(r.workspace) : undefined,
+      category: (r.category ? String(r.category) : "general") as MemoryRecord["category"],
+      sourceAgent: r.source_agent ? String(r.source_agent) : undefined,
+      confidence: Number(r.confidence ?? 0.8),
       createdAt: String(r.created_at),
+      updatedAt: r.updated_at ? String(r.updated_at) : undefined,
     };
   }
 

@@ -226,12 +226,35 @@ const TOOLS = [
   {
     name: "nightshift_search_memory",
     description:
-      "Search Nightshift's persistent Shared Memory (FTS5) built across previous autonomous jobs.",
+      "Search Nightshift's centralized Shared Memory (FTS5) built across agents and shifts — use this when continuing work from another agent or checking workspace conventions, architecture decisions, and handoff notes.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Search keywords (leave empty for most recent memories)." },
+        workspace: { type: "string", description: "Optional project slug or repository name to filter by." },
+        scope: { type: "string", enum: ["task", "workspace", "user"], description: "Optional memory scope filter." },
       },
+    },
+  },
+  {
+    name: "nightshift_save_memory",
+    description:
+      "Save a scoped handoff note, architectural decision, convention, or rejected approach into Nightshift's centralized cross-agent memory so another agent (OpenCode, Claude Code, Codex, AGY) can continue seamlessly if you hit a context or token limit.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Short summary title of the memory or handoff note." },
+        content: { type: "string", description: "Concrete details: what was done, what remains, decisions made, or conventions to follow." },
+        scope: { type: "string", enum: ["task", "workspace", "user"], description: "Default 'workspace'. Use 'task' for one-off handoffs and 'user' for cross-project preferences." },
+        workspace: { type: "string", description: "Project slug or repository name (e.g. fruit-slice or owner/repo)." },
+        category: {
+          type: "string",
+          enum: ["handoff", "convention", "architecture", "preference", "rejected_approach", "verification", "general"],
+          description: "Memory category (default 'handoff').",
+        },
+        tags: { type: "array", items: { type: "string" } },
+      },
+      required: ["title", "content"],
     },
   },
   {
@@ -393,9 +416,24 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
     }
 
     case "nightshift_search_memory": {
-      const q = encodeURIComponent(String(args.query ?? "").trim());
-      return apiFetch("GET", `/api/memories${q ? `?q=${q}` : ""}`);
+      const params = new URLSearchParams();
+      if (typeof args.query === "string" && args.query.trim()) params.set("q", args.query.trim());
+      if (typeof args.workspace === "string" && args.workspace.trim()) params.set("workspace", args.workspace.trim());
+      if (typeof args.scope === "string" && args.scope.trim()) params.set("scope", args.scope.trim());
+      const qs = params.toString();
+      return apiFetch("GET", `/api/memories${qs ? `?${qs}` : ""}`);
     }
+
+    case "nightshift_save_memory":
+      return apiFetch("POST", "/api/memories", {
+        title: String(args.title ?? "").trim(),
+        content: String(args.content ?? "").trim(),
+        scope: typeof args.scope === "string" ? args.scope : "workspace",
+        workspace: typeof args.workspace === "string" ? args.workspace.trim() : undefined,
+        category: typeof args.category === "string" ? args.category : "handoff",
+        sourceAgent: clientName || "MCP Agent",
+        tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
+      });
 
     case "nightshift_security_drill":
       return apiFetch("POST", "/api/drill/security");

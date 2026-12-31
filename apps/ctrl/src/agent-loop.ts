@@ -267,6 +267,11 @@ export class TaskExecutor {
             content: String(call.content ?? ""),
             sourceJobId: job.id,
             tags: Array.isArray(call.tags) ? call.tags.map(String) : [],
+            scope: "workspace",
+            workspace: job.externalRef?.workspace ?? job.repository?.name,
+            category: "general",
+            sourceAgent: task.runtime,
+            confidence: 0.8,
             createdAt: new Date().toISOString(),
           };
           this.db.insertMemory(mem);
@@ -528,6 +533,11 @@ export async function retryWithBackoff(fn, { maxRetries = 3, baseDelayMs = 5 } =
         content: `Fixed retry backoff exhaustion bug in src/retry.mjs with 100% passing unit tests and exponential backoff. Staged as Draft PR for Morning Briefing review.`,
         sourceJobId: job.id,
         tags: ["engineering", "retry", "fix", "verified"],
+        scope: "workspace",
+        workspace: job.externalRef?.workspace ?? job.repository?.name,
+        category: "verification",
+        sourceAgent: "Nightshift Worker",
+        confidence: 0.9,
         createdAt: now,
       };
       this.db.insertMemory(mem);
@@ -648,6 +658,11 @@ Autonomous AI execution in 2026 has shifted from synchronous chat sessions to ba
           "Fly.io Sprites leads on persistent Firecracker microVMs, sub-second checkpoints, sleep-to-zero idle billing, and zero-secret Sprites Connectors. Nightshift differentiates via Job-first async orchestration, two-Sprite isolation, and Morning Briefing receipts.",
         sourceJobId: job.id,
         tags: ["research", "sprites", "comparison", "architecture", "economics"],
+        scope: "workspace",
+        workspace: job.externalRef?.workspace ?? job.repository?.name,
+        category: "architecture",
+        sourceAgent: "Nightshift Worker",
+        confidence: 0.85,
         createdAt: now,
       };
       this.db.insertMemory(mem);

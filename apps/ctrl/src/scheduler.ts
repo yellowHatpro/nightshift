@@ -270,6 +270,22 @@ export class JobScheduler {
         createdAt: now,
       };
       this.db.insertJobFeedback(feedback);
+      if (comment) {
+        this.db.insertMemory({
+          id: `mem_${crypto.randomBytes(4).toString("hex")}`,
+          namespace: job.repository?.name ?? job.domainHint ?? "feedback",
+          title: `Accepted note (rev ${job.revision}): ${job.title}`.slice(0, 140),
+          content: comment.slice(0, 1200),
+          sourceJobId: job.id,
+          tags: ["accepted", "feedback"],
+          scope: "task",
+          workspace: job.externalRef?.workspace ?? job.repository?.name,
+          category: "preference",
+          sourceAgent: "You",
+          confidence: 0.95,
+          createdAt: now,
+        });
+      }
       this.db.updateJob(job.id, { acceptance: "ACCEPTED" });
       this.db.appendEvent({
         jobId: job.id,
@@ -294,6 +310,21 @@ export class JobScheduler {
       createdAt: now,
     };
     this.db.insertJobFeedback(feedback);
+    // Keep one-time feedback scoped to the task by default so it never silently becomes a global preference.
+    this.db.insertMemory({
+      id: `mem_${crypto.randomBytes(4).toString("hex")}`,
+      namespace: job.repository?.name ?? job.domainHint ?? "feedback",
+      title: `Review feedback (rev ${job.revision}): ${job.title}`.slice(0, 140),
+      content: [comment, ...addedCriteria.map((c) => `Requirement: ${c}`)].filter(Boolean).join(" | ").slice(0, 1200),
+      sourceJobId: job.id,
+      tags: ["feedback", "revision", `rev-${job.revision}`],
+      scope: "task",
+      workspace: job.externalRef?.workspace ?? job.repository?.name,
+      category: "preference",
+      sourceAgent: "You",
+      confidence: 0.95,
+      createdAt: now,
+    });
 
     const nextRevision = job.revision + 1;
     const mergedCriteria = [...new Set([...job.acceptanceCriteria, ...addedCriteria])];

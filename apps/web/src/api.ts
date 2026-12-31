@@ -258,7 +258,26 @@ export const api = {
       repositoryName,
     }),
   files: () => request<{ artifacts: Array<Artifact & { jobTitle: string }> }>("GET", "/api/artifacts"),
-  memories: () => request<{ memories: MemoryRecord[] }>("GET", "/api/memories"),
+  memories: (workspace?: string, scope?: string) => {
+    const params = new URLSearchParams();
+    if (workspace) params.set("workspace", workspace);
+    if (scope) params.set("scope", scope);
+    const qs = params.toString();
+    return request<{ memories: MemoryRecord[] }>("GET", `/api/memories${qs ? `?${qs}` : ""}`);
+  },
+  createMemory: (input: {
+    title: string;
+    content: string;
+    scope: MemoryRecord["scope"];
+    workspace?: string;
+    category: MemoryRecord["category"];
+    tags?: string[];
+  }) => request<{ memory: MemoryRecord }>("POST", "/api/memories", input),
+  updateMemory: (
+    id: string,
+    patch: { title?: string; content?: string; scope?: MemoryRecord["scope"]; category?: MemoryRecord["category"] },
+  ) => request<{ memory: MemoryRecord }>("PATCH", `/api/memories/${encodeURIComponent(id)}`, patch),
+  deleteMemory: (id: string) => request<{ ok: boolean }>("DELETE", `/api/memories/${encodeURIComponent(id)}`),
   job: (id: string) => request<JobDetail>("GET", `/api/jobs/${id}`),
   addTask: ({ title, objective, priority, timeLimitSec, repository }: NewTask) =>
     request("POST", "/api/jobs", {

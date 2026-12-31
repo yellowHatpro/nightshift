@@ -5,7 +5,9 @@ import {
   ApplyTriageInputSchema,
   BOARD_COLUMNS,
   CreateJobInputSchema,
+  CreateMemoryInputSchema,
   CutoffTimeSchema,
+  MemoryScopeSchema,
   PrioritySchema,
   PullRequestResultSchema,
   ReservePolicySchema,
@@ -13,6 +15,7 @@ import {
   RunResultSchema,
   RunnerPollSchema,
   StartGitHubTriageInputSchema,
+  UpdateMemoryInputSchema,
   WorkspacePolicySchema,
   jobBranch,
   type ConnectorGrant,
@@ -626,8 +629,52 @@ export function createApiApp(deps: ApiDeps): Hono {
 
   app.get("/api/memories", (c) => {
     const q = c.req.query("q") ?? "";
-    const memories = q ? db.searchMemories(q, 20) : db.listMemories(30);
+    const workspace = c.req.query("workspace") || undefined;
+    const rawScope = c.req.query("scope");
+    const scope = rawScope && MemoryScopeSchema.safeParse(rawScope).success ? (rawScope as "task" | "workspace" | "user") : undefined;
+    const memories = q ? db.searchMemories(q, 30, { workspace, scope }) : db.listMemories(60, { workspace, scope });
     return c.json({ memories });
+  });
+
+  app.post("/api/memories", async (c) => {
+    const parsed = CreateMemoryInputSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: "Invalid memory payload", details: parsed.error.flatten() }, 400);
+    const now = new Date().toISOString();
+    const record = {
+      id: `mem_${crypto.randomBytes(4).toString("hex")}`,
+      namespace: parsed.data.namespace ?? parsed.data.workspace ?? parsed.data.category,
+      title: parsed.data.title,
+      content: parsed.data.content,
+      sourceJobId: parsed.data.sourceJobId ?? "manual",
+      tags: parsed.data.tags,
+      scope: parsed.data.scope,
+      workspace: parsed.data.workspace,
+      category: parsed.data.category,
+      sourceAgent: parsed.data.sourceAgent ?? "You",
+      confidence: parsed.data.confidence,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.insertMemory(record);
+    return c.json({ memory: record }, 201);
+  });
+
+  app.patch("/api/memories/:id", async (c) => {
+    const id = c.req.param("id");
+    const parsed = UpdateMemoryInputSchema.safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: "Invalid memory update", details: parsed.error.flatten() }, 400);
+    const { workspace, ...rest } = parsed.data;
+    const updated = db.updateMemory(id, {
+      ...rest,
+      ...(workspace !== undefined ? { workspace: workspace ?? undefined } : {}),
+    });
+    if (!updated) return c.json({ error: "Memory not found" }, 404);
+    return c.json({ memory: updated });
+  });
+
+  app.delete("/api/memories/:id", (c) => {
+    if (!db.deleteMemory(c.req.param("id"))) return c.json({ error: "Memory not found" }, 404);
+    return c.json({ ok: true });
   });
 
   app.get("/api/schedules", (c) => c.json({ schedules: db.listSchedules() }));
