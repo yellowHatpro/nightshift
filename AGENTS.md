@@ -257,6 +257,8 @@ No task may block the others (no starvation):
 
 The CLI and MCP share a local Nightshift login. The runner detects installed adapters when no agent is specified and resolves setup and test commands separately for each trusted repository.
 
+The Briefing tab groups pending decisions and verified tasks. Batch approval applies only to the displayed GitHub issue label additions and rechecks each job's grant. Draft PRs, comments, and closures require separate approvals.
+
 **Open questions**
 - Can each agent run unattended, what usage data does it give, and how does it report a limit?
 - Which time limits, extension length, and number of parallel tasks work well in practice?

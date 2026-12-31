@@ -1,6 +1,7 @@
 import { Columns3, FolderGit2, List, PanelLeft, Play, Plus, Settings2, SquareChartGantt, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
 import { api, onPasswordNeeded, watchBoard, type Board, type BoardCard, type BoardColumn, type Workspace } from "./api";
+import { Briefing } from "./components/Briefing";
 import { Agents } from "./components/Agents";
 import { AddTask, PasswordDialog, ProjectSetup, SystemStatus, useHealth } from "./components/Dialogs";
 import { Kanban } from "./components/Kanban";
@@ -299,11 +300,13 @@ export function App() {
                     <Plus size={14} /> Attach repository
                   </button>
                 )}
-                {page !== "agents" && page !== "projects" && (
+                {page !== "briefing" && page !== "agents" && page !== "projects" && (
                   <input type="search" className="find push" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />
                 )}
               </header>
-              {page === "projects" ? (
+              {page === "briefing" ? (
+                <Briefing version={version} cards={all} onOpen={openTask} />
+              ) : page === "projects" ? (
                 <ProjectsPage
                   projects={projects}
                   repositories={board?.repositories ?? []}

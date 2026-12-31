@@ -454,3 +454,10 @@ form.divided { justify-items: stretch; }
   .night { margin-left: 4px; }
   .night span:not(.error) { display: none; }
 }
+
+.runner-snippet, .briefing pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.briefing article { display: grid; gap: 7px; padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.brief-title { justify-self: start; text-align: left; font-weight: 600; }
+.brief-title:hover { text-decoration: underline; }
+.briefing summary { cursor: pointer; color: var(--text-2); }
+.briefing pre { padding: 10px; background: var(--raised); }

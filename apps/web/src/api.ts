@@ -249,6 +249,13 @@ export interface NewTask {
 }
 
 export const api = {
+  briefing: () => request<{
+    pendingActions: Array<StagedAction & { jobTitle: string; reversibleLabel: boolean }>;
+    completedBriefs: Array<{ job: Job }>;
+  }>("GET", "/api/briefing"),
+  approveLabels: (ids: string[]) => request<{ results: Array<{ id: string; status: string }> }>(
+    "POST", "/api/briefing/approve-labels", { ids },
+  ),
   board: () => request<Board>("GET", "/api/board"),
   health: () => request<Health>("GET", "/api/health"),
   githubRepos: () => request<{ repos: Array<{ fullName: string; name: string; openIssuesCount: number; private: boolean; updatedAt: string }> }>("GET", "/api/github/repos"),
@@ -307,7 +314,7 @@ export const api = {
       autoApplyTriageLabels,
     }),
   governance: () => request<GovernanceSummary>("GET", "/api/governance"),
-  updateReservePolicy: (policy: Partial<ReservePolicy> & { morningCutoff?: string | null; maxShiftCostUsd?: number | null }) =>
+  updateReservePolicy: (policy: Partial<Omit<ReservePolicy, "morningCutoff" | "maxShiftCostUsd">> & { morningCutoff?: string | null; maxShiftCostUsd?: number | null }) =>
     request<{ policy: ReservePolicy }>("PUT", "/api/governance/policy", policy),
   startNight: () => request("POST", "/api/night/start"),
   runSamples: () => request("POST", "/api/demo/run-nightshift-batch"),
@@ -321,7 +328,7 @@ export const api = {
     request("POST", `/api/jobs/${id}/choices/${choiceId}`, { decision, instead }),
   reviewJob: (id: string, decision: "accept" | "request_changes", comment?: string, addedCriteria?: string[]) =>
     request("POST", `/api/jobs/${id}/review`, { decision, comment, addedCriteria, hold: true }),
-  decideAction: (id: string, decision: "approve" | "reject") => request("POST", `/api/staged-actions/${id}/${decision}`),
+  decideAction: (id: string, decision: "approve" | "reject") => request<{ action: StagedAction }>("POST", `/api/staged-actions/${id}/${decision}`),
   openPullRequest: (id: string) => request("POST", `/api/jobs/${id}/pull-request`),
   setAllowance: (agent: string, allowance: Allowance) => request("PUT", `/api/agents/${encodeURIComponent(agent)}/allowance`, allowance),
   drill: () => request<DrillResult>("POST", "/api/drill/security"),

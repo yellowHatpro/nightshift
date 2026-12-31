@@ -1,12 +1,13 @@
-import { BookText, Bot, ChevronDown, FileText, FolderGit2, PanelLeft, Play, Plus, Search, Settings2, SquareKanban } from "lucide-react";
+import { Sunrise, BookText, Bot, ChevronDown, FileText, FolderGit2, PanelLeft, Play, Plus, Search, Settings2, SquareKanban } from "lucide-react";
 import { useState } from "react";
 import { api, type Board, type BoardCard, type BoardColumn, type Health } from "../api";
 import { cardsIn, COLUMNS, duration, MOD, Sign, signOf, SourceMark, startsNext, useAction, workedMs } from "../ui";
 import { ProjectSwitcher, type ProjectItem } from "./ProjectSwitcher";
 
-export type Page = "tasks" | "projects" | "agents" | "files" | "memory";
+export type Page = "tasks" | "briefing" | "projects" | "agents" | "files" | "memory";
 export const PAGES = [
   { key: "tasks", label: "Board", icon: SquareKanban },
+  { key: "briefing", label: "Briefing", icon: Sunrise },
   { key: "projects", label: "Projects", icon: FolderGit2 },
   { key: "agents", label: "Agents", icon: Bot },
   { key: "files", label: "Files", icon: FileText },

@@ -27,6 +27,8 @@ export function Agents({ agents }: { agents?: AgentState[] }) {
   const [gov, setGov] = useState<GovernanceSummary>();
   const [editingPolicy, setEditingPolicy] = useState(false);
   const savePolicy = useAction();
+  const [copyText, setCopyText] = useState("Copy");
+  const snippet = `nightshift login --url ${window.location.origin} && nightshift runner`;
 
   const reloadGov = () => {
     api.governance().then(setGov, () => undefined);
@@ -55,6 +57,22 @@ export function Agents({ agents }: { agents?: AgentState[] }) {
   if (!agents) return <p className="empty">Loading the agents…</p>;
   return (
     <div className="agents">
+      <section className="agent">
+        <header>
+          <h2>Connect a local runner</h2>
+          <button className="button push" onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(snippet);
+              setCopyText("Copied");
+            } catch {
+              setCopyText("Select and copy manually");
+            }
+          }}>{copyText}</button>
+        </header>
+        <p>Run this in a trusted repository. Add <code>--agent</code> and an agent name to limit which plan the runner uses.</p>
+        <code className="runner-snippet">{snippet}</code>
+        {!agents.length && <small className="muted">Waiting for a runner with Claude Code, Codex, OpenCode or Pi.</small>}
+      </section>
       {gov && (
         <section className="agent">
           <header>
@@ -133,16 +151,7 @@ export function Agents({ agents }: { agents?: AgentState[] }) {
         </section>
       )}
 
-      {agents.length === 0 ? (
-        <div className="first">
-          <h1>Connect your agents</h1>
-          <p>Run this in the folder of a repository. The first agent works first. At its limit, the next one continues.</p>
-          <code>nightshift runner --agent claude --agent pi</code>
-          <p>Nightshift can use Claude Code, Codex, OpenCode, and Pi.</p>
-        </div>
-      ) : (
-        agents.map((a) => <Agent key={a.name} agent={a} />)
-      )}
+      {agents.map((a) => <Agent key={a.name} agent={a} />)}
 
       <p className="muted">
         {gov?.visibilityNotice ??

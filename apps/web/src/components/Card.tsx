@@ -101,7 +101,7 @@ export function CardActions({ card }: { card: BoardCard }) {
           </p>
           <div className="buttons">
             <button type="button" className="button button-strong" disabled={busy} onClick={() => run(() => api.decideAction(action.id, "approve"))}>
-              {action.easyToUndo ? "Open draft PR" : "Approve"}
+              {action.easyToUndo && action.target.endsWith("/pulls") ? "Open draft PR" : "Approve"}
             </button>
             <button type="button" className="button" disabled={busy} onClick={() => run(() => api.decideAction(action.id, "reject"))}>
               {action.easyToUndo ? "Skip" : "Reject"}

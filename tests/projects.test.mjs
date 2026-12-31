@@ -43,3 +43,35 @@ test("workspace unlink and deletion preserve job history", async () => {
   assert.equal(db.getWorkspace("ws"), null);
   assert.equal(db.getJob(job.id).title, job.title);
 });
+
+test("batch approval rechecks policy and sends only selected pending reversible labels", async () => {
+  const calls = [];
+  const { db, scheduler, call, app } = fixture(async (...args) => {
+    calls.push(args);
+    return { ok: !args[2].includes("/2/"), status: 200, mode: "direct_token", data: {} };
+  });
+  const { job } = scheduler.createAndDispatchJob({ title: "Label issues", objective: "Review issues", hold: true });
+  const stage = (id, suffix, payloadPreview, method = "POST") => db.insertStagedAction({
+    id, jobId: job.id, taskId: "t", title: id, description: "", connector: "github", method,
+    endpoint: "/repos/acme/app/" + suffix, payloadPreview, status: "PENDING_APPROVAL", createdAt: "",
+  });
+  const label = { labels: ["nightshift-triaged"] };
+  stage("label", "issues/1/labels", label);
+  stage("blocked", "issues/2/labels", label);
+  stage("later", "issues/3/labels", label);
+  stage("draft", "pulls", { draft: true });
+  stage("comment", "issues/1/comments", { body: "Hello" });
+  stage("close", "issues/1", { state: "closed" }, "PATCH");
+  stage("mixed", "issues/1/labels", { ...label, state: "closed" });
+  const route = "/api/briefing/approve-labels";
+  assert.equal((await app.request(route, { method: "POST" })).status, 401);
+  const briefing = await (await call("/api/briefing")).json();
+  assert.equal(briefing.pendingActions.filter((a) => a.reversibleLabel).length, 3);
+  const ids = ["label", "label", "blocked", "draft", "comment", "close", "mixed"];
+  const response = await (await call(route, "POST", { ids })).json();
+  assert.deepEqual(response.results.map((r) => r.status), ["APPROVED_EXECUTED", "FAILED", "SKIPPED", "SKIPPED", "SKIPPED", "SKIPPED"]);
+  await call(route, "POST", { ids });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], ["github", "POST", "/repos/acme/app/issues/1/labels", label, job.allowedConnectors]);
+  for (const id of ["later", "draft", "comment", "close", "mixed"]) assert.equal(db.getStagedAction(id).status, "PENDING_APPROVAL");
+});

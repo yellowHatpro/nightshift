@@ -1,6 +1,16 @@
+import { isEasyToUndo } from "@nightshift/core";
 import type { Artifact, Job, MemoryRecord, StagedAction, TaskNode, VerificationReport } from "@nightshift/core";
 import type { ConnectorGateway } from "./connectors/index.js";
 import type { NightshiftDB } from "./db.js";
+
+/** Draft pull requests also pass isEasyToUndo, but always require their own approval. */
+function reversibleLabel(action: StagedAction): boolean {
+  const { labels } = action.payloadPreview;
+  return action.status === "PENDING_APPROVAL" && isEasyToUndo(action) &&
+    /^\/repos\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*\/labels$/.test(action.endpoint) &&
+    Object.keys(action.payloadPreview).length === 1 && Array.isArray(labels) && labels.length > 0 &&
+    labels.every((name) => typeof name === "string" && name.trim().length > 0);
+}
 
 export interface MorningBriefing {
   generatedAt: string;
@@ -15,7 +25,7 @@ export interface MorningBriefing {
     verifiedChecksPassed: number;
     totalMemories: number;
   };
-  pendingActions: Array<StagedAction & { jobTitle: string }>;
+  pendingActions: Array<StagedAction & { jobTitle: string; reversibleLabel: boolean }>;
   completedBriefs: Array<{
     job: Job;
     tasks: TaskNode[];
@@ -107,6 +117,24 @@ export class PolicyAndBriefingService {
     return { action: updated, connectorResponse: result.data };
   }
 
+  async approveLabels(ids: string[]) {
+    const results: Array<{ id: string; status: string }> = [];
+    for (const id of new Set(ids)) {
+      const action = this.db.getStagedAction(id);
+      if (!action || !reversibleLabel(action)) {
+        results.push({ id, status: "SKIPPED" });
+        continue;
+      }
+      try {
+        const result = await this.decideStagedAction(id, "approve");
+        results.push({ id, status: result.action.status });
+      } catch {
+        results.push({ id, status: "FAILED" });
+      }
+    }
+    return { results };
+  }
+
   buildMorningBriefing(): MorningBriefing {
     const jobs = this.db.listJobs(50);
     const jobById = new Map(jobs.map((j) => [j.id, j]));
@@ -115,6 +143,7 @@ export class PolicyAndBriefingService {
       .filter((a) => a.status === "PENDING_APPROVAL")
       .map((a) => ({
         ...a,
+        reversibleLabel: reversibleLabel(a),
         jobTitle: jobById.get(a.jobId)?.title ?? a.jobId,
       }));
 

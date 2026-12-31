@@ -228,6 +228,12 @@ export function createApiApp(deps: ApiDeps): Hono {
 
   app.get("/api/briefing", (c) => c.json(policy.buildMorningBriefing()));
 
+  app.post("/api/briefing/approve-labels", async (c) => {
+    const parsed = z.object({ ids: z.array(z.string().min(1)).min(1) }).safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: "Select pending labels to approve" }, 400);
+    return c.json(await policy.approveLabels(parsed.data.ids));
+  });
+
   app.get("/api/board", (c) => {
     const model = connectors.statusSummary().find((x) => x.connector === "openrouter");
     const board = buildBoard(db, { whyWaits: (job) => repositoryJobs.whyWaits(job), onGitHub: broker.onGitHub() });
