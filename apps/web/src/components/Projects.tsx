@@ -1,32 +1,21 @@
-import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { Logo } from "../logos";
 import { useAction } from "../ui";
-import { ProgressRing, ProjectBadge, type ProjectItem } from "./ProjectSwitcher";
+import { ProjectBadge, type ProjectItem } from "./ProjectSwitcher";
 
 interface ProjectsPageProps {
   projects: ProjectItem[];
   repositories: string[];
   github: boolean;
   onSelectProject: (key: string) => void;
-  onTriageRepo: (slug: string, repoName?: string) => void;
+  onTriageRepo: (slug?: string, repoName?: string) => void;
   onWorkspacesChanged: () => void;
 }
 
 /** Dedicated Projects view: attach GitHub repositories, inspect connected runners, tune triage policies, and launch MCQs. */
 export function ProjectsPage(props: ProjectsPageProps) {
   const { projects, repositories, github, onSelectProject, onTriageRepo, onWorkspacesChanged } = props;
-  const [slugInput, setSlugInput] = useState("");
-  const [linkRepo, setLinkRepo] = useState(repositories.length === 1 ? repositories[0]! : "");
   const toggleAction = useAction();
-
-  const handleAttach = (e: FormEvent) => {
-    e.preventDefault();
-    const slug = slugInput.trim();
-    if (!/^[\w.-]+\/[\w.-]+$/.test(slug)) return;
-    setSlugInput("");
-    onTriageRepo(slug, linkRepo || undefined);
-  };
 
   const toggleAutoLabel = (project: ProjectItem) => {
     if (!project.workspace) return;
@@ -41,43 +30,6 @@ export function ProjectsPage(props: ProjectsPageProps) {
 
   return (
     <div className="projects-page">
-      <section className="projects-attach">
-        <div>
-          <h2>Attach a repository</h2>
-          <p className="muted">
-            Nightshift reads open issues through the GitHub Sprites Connector, analyzes them locally first, and asks a few quick MCQs before queuing tonight&apos;s shift.
-          </p>
-        </div>
-        {github ? (
-          <form className="projects-form" onSubmit={handleAttach}>
-            <input
-              name="repo"
-              required
-              value={slugInput}
-              onChange={(e) => setSlugInput(e.target.value)}
-              placeholder="owner/repository (e.g. acme/app)"
-              pattern="[\w.\-]+\/[\w.\-]+"
-              title="Use the form owner/name"
-            />
-            {repositories.length > 0 && (
-              <select value={linkRepo} onChange={(e) => setLinkRepo(e.target.value)} aria-label="Local runner repository">
-                <option value="">No local runner link</option>
-                {repositories.map((name) => (
-                  <option key={name} value={name}>
-                    Runner: {name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button type="submit" className="button button-primary" disabled={!/^[\w.-]+\/[\w.-]+$/.test(slugInput.trim())}>
-              <Logo name="github" size={14} /> Analyze &amp; triage
-            </button>
-          </form>
-        ) : (
-          <p className="muted">Connect the GitHub Sprites Connector on your control Sprite to triage GitHub repositories.</p>
-        )}
-      </section>
-
       {toggleAction.error && (
         <p className="error" role="alert">
           {toggleAction.error}
@@ -105,14 +57,25 @@ export function ProjectsPage(props: ProjectsPageProps) {
               </header>
 
               <div className="project-stats">
-                <span className="state">
-                  <ProgressRing pct={p.progressPct} size={14} />
-                  {p.totalTasks > 0
-                    ? `${p.progressPct}% verified (${p.verifiedTasks}/${p.totalTasks})`
-                    : "No tasks queued yet"}
-                </span>
-                {p.acceptedTasks > 0 && <small>{p.acceptedTasks} accepted</small>}
+                {p.tonight} tonight · {p.working} working · {p.verifiedTasks} verified
               </div>
+              {p.workspace && (
+                <label className="project-link">
+                  Local runner
+                  <select value={p.repositoryName ?? ""} disabled={toggleAction.busy}
+                    onChange={(e) => {
+                      const name = e.target.value;
+                      void toggleAction.run(async () => {
+                        await api.updateWorkspacePolicy(p.workspace!.id, {}, name || null);
+                        onWorkspacesChanged();
+                      });
+                    }}>
+                    <option value="">Unlinked</option>
+                    {p.repositoryName && !p.runnerConnected && <option value={p.repositoryName}>{p.repositoryName} (offline)</option>}
+                    {repositories.map((name) => <option key={name}>{name}</option>)}
+                  </select>
+                </label>
+              )}
 
               {p.workspace && (
                 <label className="check-row project-policy">
@@ -132,6 +95,22 @@ export function ProjectsPage(props: ProjectsPageProps) {
                 <button type="button" className="button button-primary" onClick={() => onSelectProject(p.key)}>
                   Open board
                 </button>
+                {p.tonight > 0 && (
+                  <button className="button" disabled={toggleAction.busy || !p.readyIds.length}
+                    onClick={() => toggleAction.run(async () => { await api.startSelected(p.readyIds); })}>
+                    Start shift
+                  </button>
+                )}
+                {p.workspace && (
+                  <button className="button" disabled={toggleAction.busy} onClick={() => {
+                    if (window.confirm(`Remove ${p.slug}? Task history will stay on the board.`)) {
+                      void toggleAction.run(async () => {
+                        await api.removeWorkspace(p.workspace!.id);
+                        onWorkspacesChanged();
+                      });
+                    }
+                  }}>Remove project</button>
+                )}
                 {p.slug && github && (
                   <button
                     type="button"
@@ -145,9 +124,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
                   <button
                     type="button"
                     className="button"
-                    onClick={() => {
-                      setSlugInput((cur) => cur || `owner/${p.label}`);
-                    }}
+                    onClick={() => onTriageRepo()}
                   >
                     Link GitHub repo
                   </button>

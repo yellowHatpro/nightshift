@@ -1150,7 +1150,7 @@ export class NightshiftDB {
         `INSERT INTO workspaces (id, provider, slug, repository_name, policy_json, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(provider, slug) DO UPDATE SET
-           repository_name = COALESCE(excluded.repository_name, workspaces.repository_name),
+           repository_name = excluded.repository_name,
            policy_json = excluded.policy_json,
            updated_at = excluded.updated_at`,
       )
@@ -1171,6 +1171,12 @@ export class NightshiftDB {
       .prepare("SELECT * FROM workspaces WHERE provider = ? AND slug = ?")
       .get(provider, slug) as Record<string, unknown> | undefined;
     return row ? this.mapWorkspace(row) : null;
+  }
+
+  deleteWorkspace(id: string): boolean {
+    const deleted = this.db.prepare("DELETE FROM workspaces WHERE id = ?").run(id).changes > 0;
+    if (deleted) queueMicrotask(() => this.events.emit("change"));
+    return deleted;
   }
 
   getWorkspace(id: string): Workspace | null {

@@ -2,7 +2,7 @@ import { ArrowRight, Check, ChevronDown, Home } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { BoardCard, Workspace } from "../api";
 
-export interface ProjectItem {
+interface ProjectIdentity {
   /** Stable identifier: workspace slug ("owner/repo") or local repository name ("my-app"). */
   key: string;
   /** Short display title (e.g. "my-app"). */
@@ -13,17 +13,22 @@ export interface ProjectItem {
   repositoryName?: string;
   workspace?: Workspace;
   runnerConnected: boolean;
+}
+
+export interface ProjectItem extends ProjectIdentity {
+  tonight: number;
+  working: number;
+  readyIds: string[];
   totalTasks: number;
   verifiedTasks: number;
   acceptedTasks: number;
   progressPct: number;
 }
 
-export function matchesProject(card: BoardCard, project?: ProjectItem): boolean {
+export function matchesProject(card: BoardCard, project?: ProjectIdentity): boolean {
   if (!project) return true;
-  if (project.slug && card.workspace === project.slug) return true;
+  if (card.workspace && project.slug) return card.workspace === project.slug;
   if (project.repositoryName && card.repository === project.repositoryName) return true;
-  if (card.repository && card.repository === project.label) return true;
   return false;
 }
 
@@ -32,21 +37,21 @@ export function deriveProjects(
   connectedRepos: string[],
   cards: BoardCard[],
 ): ProjectItem[] {
-  const map = new Map<string, Omit<ProjectItem, "totalTasks" | "verifiedTasks" | "acceptedTasks" | "progressPct">>();
+  const map = new Map<string, ProjectIdentity>();
   const byRepoName = new Map<string, string>();
 
   for (const ws of workspaces) {
-    const shortName = ws.repositoryName ?? ws.slug.split("/")[1] ?? ws.slug;
+    const shortName = ws.slug.split("/")[1] ?? ws.slug;
     const key = ws.slug;
     map.set(key, {
       key,
       label: shortName,
       slug: ws.slug,
-      repositoryName: ws.repositoryName ?? (connectedRepos.includes(shortName) ? shortName : undefined),
+      repositoryName: ws.repositoryName,
       workspace: ws,
-      runnerConnected: connectedRepos.includes(ws.repositoryName ?? shortName),
+      runnerConnected: !!ws.repositoryName && connectedRepos.includes(ws.repositoryName),
     });
-    byRepoName.set(shortName, key);
+    if (ws.repositoryName) byRepoName.set(ws.repositoryName, key);
   }
 
   for (const repo of connectedRepos) {
@@ -66,36 +71,16 @@ export function deriveProjects(
     byRepoName.set(repo, repo);
   }
 
-  for (const card of cards) {
-    if (card.workspace && !map.has(card.workspace)) {
-      const shortName = card.repository ?? card.workspace.split("/")[1] ?? card.workspace;
-      map.set(card.workspace, {
-        key: card.workspace,
-        label: shortName,
-        slug: card.workspace,
-        repositoryName: card.repository,
-        runnerConnected: Boolean(card.repository && connectedRepos.includes(card.repository)),
-      });
-      byRepoName.set(shortName, card.workspace);
-    } else if (card.repository && !byRepoName.has(card.repository)) {
-      map.set(card.repository, {
-        key: card.repository,
-        label: card.repository,
-        repositoryName: card.repository,
-        runnerConnected: connectedRepos.includes(card.repository),
-      });
-      byRepoName.set(card.repository, card.repository);
-    }
-  }
-
   return [...map.values()].map((item) => {
-    const stub = { ...item, totalTasks: 0, verifiedTasks: 0, acceptedTasks: 0, progressPct: 0 };
-    const scoped = cards.filter((c) => matchesProject(c, stub));
+    const scoped = cards.filter((c) => matchesProject(c, item));
+    const tonight = scoped.filter((c) => c.column === "tonight").length;
+    const working = scoped.filter((c) => c.column === "working").length;
+    const readyIds = scoped.filter((c) => c.status === "READY").map((c) => c.id);
     const totalTasks = scoped.length;
     const verifiedTasks = scoped.filter((c) => c.status === "COMPLETED").length;
     const acceptedTasks = scoped.filter((c) => c.acceptance === "ACCEPTED").length;
     const progressPct = totalTasks > 0 ? Math.round((verifiedTasks / totalTasks) * 100) : 0;
-    return { ...item, totalTasks, verifiedTasks, acceptedTasks, progressPct };
+    return { ...item, tonight, working, readyIds, totalTasks, verifiedTasks, acceptedTasks, progressPct };
   });
 }
 

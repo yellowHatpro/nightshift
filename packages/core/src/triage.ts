@@ -110,7 +110,7 @@ export type TriageSession = z.infer<typeof TriageSessionSchema>;
 
 export const StartGitHubTriageInputSchema = z.object({
   repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "Use the form owner/name"),
-  repositoryName: z.string().regex(REPOSITORY_NAME).optional(),
+  repositoryName: z.string().regex(REPOSITORY_NAME).nullish(),
   useLlm: z.boolean().default(false),
   staleDays: z.number().int().min(1).max(365).optional(),
   triagedLabel: z.string().min(1).max(60).optional(),
@@ -120,7 +120,7 @@ export type StartGitHubTriageInput = z.infer<typeof StartGitHubTriageInputSchema
 export const ApplyTriageInputSchema = z.object({
   answers: z.record(z.string(), z.array(z.string())).default({}),
   selectedIssueIds: z.array(z.string()).optional(),
-  repositoryName: z.string().regex(REPOSITORY_NAME).optional(),
+  repositoryName: z.string().regex(REPOSITORY_NAME).nullish(),
   /** Explicitly opt in/out of reversible `nightshift-triaged` label auto-apply on this workspace. */
   autoApplyTriageLabels: z.boolean().optional(),
 });

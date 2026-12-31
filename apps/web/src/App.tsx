@@ -294,6 +294,11 @@ export function App() {
             <>
               <header className="pane-head">
                 <h1>{current.label}</h1>
+                {page === "projects" && (
+                  <button className="button button-primary push" onClick={() => openTriage()}>
+                    <Plus size={14} /> Attach repository
+                  </button>
+                )}
                 {page !== "agents" && page !== "projects" && (
                   <input type="search" className="find push" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />
                 )}

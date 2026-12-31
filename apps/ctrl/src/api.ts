@@ -174,7 +174,7 @@ export function createApiApp(deps: ApiDeps): Hono {
       }
     }
     // Without a password, accept only loopback host names. This stops DNS rebinding.
-    const open = isRead ? config.publicView : config.publicDemo;
+    const open = isRead && c.req.path !== "/api/github/repos" ? config.publicView : config.publicDemo;
     if (open && config.publicDemo && !isLoopbackOrigin(`http://${c.req.header("host") ?? ""}`)) {
       return c.json({ error: "Open this address with 127.0.0.1 or localhost" }, 403);
     }
@@ -342,17 +342,39 @@ export function createApiApp(deps: ApiDeps): Hono {
   });
 
   // Workspaces & Interactive Pre-Shift Triage (Milestone 2).
+  app.get("/api/github/repos", async (c) => {
+    const res = await connectors.callConnector("github", "GET", "/user/repos?sort=updated&per_page=30", undefined, [
+      { connector: "github", allowedEndpoints: ["GET /user/repos*"], blockedEndpoints: [] },
+    ]);
+    if (res.mode === "simulated") return c.json({ repos: [], simulated: true });
+    if (!res.ok || !Array.isArray(res.data)) return c.json({ error: "Could not list GitHub repositories" }, 502);
+    c.header("Cache-Control", "no-store");
+    return c.json({ repos: res.data.map((repo) => ({
+      fullName: repo.full_name,
+      name: repo.name,
+      openIssuesCount: repo.open_issues_count,
+      private: repo.private,
+      updatedAt: repo.updated_at,
+    })) });
+  });
+
+  app.delete("/api/workspaces/:id", (c) =>
+    db.deleteWorkspace(c.req.param("id")) ? c.json({ ok: true }) : c.json({ error: "Workspace not found" }, 404),
+  );
+
   app.get("/api/workspaces", (c) => c.json({ workspaces: db.listWorkspaces() }));
 
   app.patch("/api/workspaces/:id/policy", async (c) => {
     const ws = db.getWorkspace(c.req.param("id"));
     if (!ws) return c.json({ error: "Workspace not found" }, 404);
     const body = (await c.req.json()) as { policy?: unknown; repositoryName?: unknown };
+    const link = StartGitHubTriageInputSchema.shape.repositoryName.nullish().safeParse(body.repositoryName);
+    if (!link.success) return c.json({ error: "Invalid repository name" }, 400);
     const parsedPolicy = WorkspacePolicySchema.partial().safeParse(body.policy ?? body);
     if (!parsedPolicy.success) return c.json({ error: "Invalid workspace policy", details: parsedPolicy.error.flatten() }, 400);
     const saved = db.upsertWorkspace({
       ...ws,
-      repositoryName: typeof body.repositoryName === "string" && body.repositoryName ? body.repositoryName : ws.repositoryName,
+      repositoryName: link.data === undefined ? ws.repositoryName : link.data ?? undefined,
       policy: { ...ws.policy, ...parsedPolicy.data },
       updatedAt: new Date().toISOString(),
     });
@@ -411,6 +433,14 @@ export function createApiApp(deps: ApiDeps): Hono {
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 502);
     }
+  });
+
+  app.post("/api/night/start-selected", async (c) => {
+    const ids = z.array(z.string()).min(1).safeParse(await c.req.json());
+    if (!ids.success) return c.json({ error: "Select tasks to start" }, 400);
+    const started = scheduler.startNight(new Set(ids.data));
+    if (!started.length) return c.json({ error: "No selected tasks are ready" }, 409);
+    return c.json({ started: started.map((j) => j.id) });
   });
 
   app.post("/api/night/start", (c) => {

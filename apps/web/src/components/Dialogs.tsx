@@ -8,7 +8,6 @@ import {
   type Health,
   type Priority,
   type TriageSession,
-  type Workspace,
 } from "../api";
 import { Logo } from "../logos";
 import { Modal, minutes, useAction } from "../ui";
@@ -25,9 +24,11 @@ export function ProjectSetup(props: {
   const { github: hasGitHub, repositories, initialRepo, initialLink, onWorkspacesChanged, onClose } = props;
   const discover = useAction();
   const apply = useAction();
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [repos, setRepos] = useState<Awaited<ReturnType<typeof api.githubRepos>>["repos"]>([]);
+  const [pickerStatus, setPickerStatus] = useState("Loading repositories…");
+  const match = (slug: string) => repositories.find((name) => name === slug.trim().split("/")[1]) ?? "";
   const [repoInput, setRepoInput] = useState(initialRepo ?? "");
-  const [repoLink, setRepoLink] = useState(initialLink ?? (repositories.length === 1 ? repositories[0]! : ""));
+  const [repoLink, setRepoLink] = useState(initialRepo ? initialLink ?? "" : "");
   const [useLlm, setUseLlm] = useState(false);
   const [triageSession, setTriageSession] = useState<TriageSession>();
   const [triageAnswers, setTriageAnswers] = useState<Record<string, string[]>>({});
@@ -35,20 +36,29 @@ export function ProjectSetup(props: {
   const [triageSummary, setTriageSummary] = useState<ApplyTriageResult>();
 
   useEffect(() => {
-    api.workspaces().then((r) => setWorkspaces(r.workspaces), () => undefined);
-  }, [triageSummary]);
+    if (!hasGitHub || triageSession) return;
+    let active = true;
+    api.githubRepos().then(({ repos }) => {
+      if (!active) return;
+      setRepos(repos);
+      setPickerStatus(repos.length ? "" : "No repositories found. Enter owner/name below.");
+    }, () => {
+      if (active) setPickerStatus("Could not list repositories. Enter owner/name below.");
+    });
+    return () => { active = false; };
+  }, [hasGitHub, triageSession]);
 
   const runTriage = (slug: string, linked?: string) => {
     const clean = slug.trim();
     if (!/^[\w.-]+\/[\w.-]+$/.test(clean)) return;
     void discover.run(async () => {
       setTriageSummary(undefined);
-      const { session } = await api.startGitHubTriage(clean, (linked ?? repoLink) || undefined, useLlm);
+      const { session } = await api.startGitHubTriage(clean, linked || null, useLlm);
       const defaults: Record<string, string[]> = {};
       for (const q of session.questions) defaults[q.id] = q.defaultOptionIds;
       setTriageAnswers(defaults);
       setAutoApplyLabel(session.autoApplyTriageLabels);
-      setRepoLink(session.repositoryName ?? (repositories.length === 1 ? repositories[0]! : ""));
+      setRepoLink(session.repositoryName ?? "");
       setTriageSession(session);
       onWorkspacesChanged?.(session.slug);
     });
@@ -82,7 +92,7 @@ export function ProjectSetup(props: {
       const res = await api.applyTriage(
         triageSession.id,
         triageAnswers,
-        repoLink || undefined,
+        repoLink || null,
         autoApplyLabel,
       );
       setTriageSummary(res);
@@ -92,7 +102,7 @@ export function ProjectSetup(props: {
 
   return (
     <Modal
-      title={triageSession ? `Triage ${triageSession.slug}` : "Set up projects for Nightshift"}
+      title={triageSession ? `Triage ${triageSession.slug}` : "Attach repository"}
       className="modal-wide"
       onClose={onClose}
     >
@@ -191,43 +201,35 @@ export function ProjectSetup(props: {
             Attach a GitHub repository to analyze its open issues, answer a few quick questions, and let Nightshift propose tonight&apos;s shift.
           </p>
 
-          {workspaces.length > 0 && (
-            <div className="triage-q">
-              <b>Connected projects</b>
-              {workspaces.map((ws) => (
-                <div key={ws.id} className="ws-row">
-                  <span>
-                    <Logo name="github" size={14} /> <b>{ws.slug}</b>
-                    {ws.repositoryName && <small> · runner: {ws.repositoryName}</small>}
-                  </span>
-                  <button
-                    type="button"
-                    className="button"
-                    disabled={discover.busy || !hasGitHub}
-                    onClick={() => runTriage(ws.slug, ws.repositoryName)}
-                  >
-                    {discover.busy ? "Analyzing…" : "Triage issues"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
           {hasGitHub ? (
             <form onSubmit={onStartSubmit}>
               <label>
-                GitHub repository
+                Search recent repositories or enter owner/name
                 <input
                   name="repo"
                   required
                   autoFocus
                   value={repoInput}
-                  onChange={(e) => setRepoInput(e.target.value)}
+                  onChange={(e) => {
+                    setRepoInput(e.target.value);
+                    setRepoLink(match(e.target.value));
+                  }}
                   placeholder="owner/name (e.g. acme/app)"
                   pattern="[\w.\-]+\/[\w.\-]+"
                   title="Use the form owner/name"
                 />
               </label>
+              {pickerStatus && <small className="muted">{pickerStatus}</small>}
+              <div className="repo-picker">
+                {repos.filter((r) => r.fullName.toLowerCase().includes(repoInput.trim().toLowerCase())).map((r) => (
+                  <button type="button" key={r.fullName} disabled={discover.busy}
+                    onClick={() => runTriage(r.fullName, match(r.fullName))}>
+                    <Logo name="github" size={14} />
+                    <strong>{r.fullName}</strong>
+                    <small className="push">{r.private && "Private · "}{r.openIssuesCount} open</small>
+                  </button>
+                ))}
+              </div>
               {repositories.length > 0 && (
                 <label>
                   Connected local runner repository

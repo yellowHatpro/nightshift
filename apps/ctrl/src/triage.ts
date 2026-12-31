@@ -177,7 +177,7 @@ export class TriageService {
       id: existingWs?.id ?? `ws_${crypto.randomBytes(4).toString("hex")}`,
       provider: "github",
       slug: repoSlug,
-      repositoryName: inferredRepoName ?? existingWs?.repositoryName,
+      repositoryName: input.repositoryName === null ? undefined : inferredRepoName ?? existingWs?.repositoryName,
       policy: {
         autoApplyTriageLabels: existingWs?.policy.autoApplyTriageLabels ?? false,
         triagedLabel: input.triagedLabel ?? existingWs?.policy.triagedLabel ?? "nightshift-triaged",
@@ -350,7 +350,7 @@ export class TriageService {
           ? input.autoApplyTriageLabels
           : workspace.policy.autoApplyTriageLabels,
     };
-    const linkedRepo = input.repositoryName ?? workspace.repositoryName;
+    const linkedRepo = input.repositoryName === null ? undefined : input.repositoryName ?? workspace.repositoryName;
     const savedWorkspace = this.db.upsertWorkspace({
       ...workspace,
       repositoryName: linkedRepo,

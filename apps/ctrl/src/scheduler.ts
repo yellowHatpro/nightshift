@@ -213,8 +213,8 @@ export class JobScheduler {
   }
 
   /** Starts every job that the user agreed to on the board. */
-  startNight(): Job[] {
-    const ready = this.db.listJobsByStatus(["READY"]);
+  startNight(ids?: Set<string>): Job[] {
+    const ready = this.db.listJobsByStatus(["READY"]).filter((job) => !ids || ids.has(job.id));
     const queuedAt = new Date().toISOString();
     for (const job of ready) {
       this.db.updateJob(job.id, { status: "QUEUED", queuedAt, completedAt: undefined });

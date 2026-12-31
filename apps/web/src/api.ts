@@ -251,8 +251,11 @@ export interface NewTask {
 export const api = {
   board: () => request<Board>("GET", "/api/board"),
   health: () => request<Health>("GET", "/api/health"),
+  githubRepos: () => request<{ repos: Array<{ fullName: string; name: string; openIssuesCount: number; private: boolean; updatedAt: string }> }>("GET", "/api/github/repos"),
+  removeWorkspace: (id: string) => request("DELETE", `/api/workspaces/${encodeURIComponent(id)}`),
+  startSelected: (ids: string[]) => request("POST", "/api/night/start-selected", ids),
   workspaces: () => request<{ workspaces: Workspace[] }>("GET", "/api/workspaces"),
-  updateWorkspacePolicy: (id: string, policy: Partial<Workspace["policy"]>, repositoryName?: string) =>
+  updateWorkspacePolicy: (id: string, policy: Partial<Workspace["policy"]>, repositoryName?: string | null) =>
     request<{ workspace: Workspace }>("PATCH", `/api/workspaces/${encodeURIComponent(id)}/policy`, {
       policy,
       repositoryName,
@@ -290,12 +293,12 @@ export const api = {
       constraints: { maxDurationSec: timeLimitSec },
     }),
   addGitHubIssues: (repo: string) => request<{ added: number }>("POST", "/api/import/github", { repo }),
-  startGitHubTriage: (repo: string, repositoryName?: string, useLlm = false) =>
+  startGitHubTriage: (repo: string, repositoryName?: string | null, useLlm = false) =>
     request<{ session: TriageSession }>("POST", "/api/triage/github", { repo, repositoryName, useLlm }),
   applyTriage: (
     sessionId: string,
     answers: Record<string, string[]>,
-    repositoryName?: string,
+    repositoryName?: string | null,
     autoApplyTriageLabels?: boolean,
   ) =>
     request<ApplyTriageResult>("POST", `/api/triage/${encodeURIComponent(sessionId)}/apply`, {
