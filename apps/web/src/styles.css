@@ -1,3 +1,10 @@
+@font-face {
+  font-family: "Satoshi";
+  src: url("/satoshi-variable.woff2") format("woff2");
+  font-weight: 300 900;
+  font-display: swap;
+}
+
 /* A desktop window: one frame color, one pane color, and light layers on top of them. */
 :root {
   --frame: #101114;
@@ -20,7 +27,9 @@
   --green: #98c49a;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: dark;
-  font-family: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", sans-serif;
+  --body: "Geist Variable", system-ui, sans-serif;
+  --display: "Satoshi", var(--body);
+  font-family: var(--body);
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -35,6 +44,7 @@ button:disabled, select:disabled { opacity: 0.5; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 ul, ol { list-style: none; }
 svg { flex: none; stroke-width: 1.7; }
+h1, h2, h3, h4, h5, h6, b, strong, th, .mark, .brief-title, .palette input { font-family: var(--display); }
 h1, h2, h3 { font-size: 13px; font-weight: 600; }
 b { font-weight: 600; }
 small { font-size: inherit; color: var(--text-3); }
@@ -123,7 +133,7 @@ kbd { margin-left: auto; font: inherit; font-size: 12px; color: var(--text-3); }
 .group + .group { margin-top: 8px; }
 .group h2 { display: flex; align-items: center; height: 30px; padding: 0 0 0 8px; color: var(--text-3); font-size: 12px; font-weight: 500; }
 .group h2 > button:first-child { flex: 1; display: flex; align-items: center; gap: 6px; height: 100%; }
-.group h2 span { color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+.group h2 span { font-family: var(--body); color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
 .group h2 svg { opacity: 0; }
 .group h2:hover svg, .group h2 .icon-button svg, .group h2 [aria-expanded="false"] svg { opacity: 1; }
 .group h2 [aria-expanded="false"] svg { transform: rotate(-90deg); }
@@ -205,7 +215,7 @@ textarea { resize: vertical; }
 .board { flex: 1; min-height: 0; display: flex; gap: 6px; padding: 0 8px 8px; overflow-x: auto; }
 .column { flex: 1 0 184px; min-width: 0; min-height: 0; display: flex; flex-direction: column; border-radius: 10px; background: rgba(255, 255, 255, 0.018); transition: background-color 120ms; }
 .column h2 { flex: none; display: flex; align-items: center; gap: 7px; height: 36px; padding: 0 5px 0 9px; font-weight: 500; white-space: nowrap; }
-.column h2 > span { color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+.column h2 > span { font-family: var(--body); color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
 .column h2 .icon-button { margin-left: auto; }
 .column-cards { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 0 6px 6px; overflow-y: auto; }
 .column-cards > div { flex: none; }
@@ -253,7 +263,7 @@ textarea { resize: vertical; }
 /* List */
 .scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 8px; }
 .list { width: 100%; min-width: 720px; border-collapse: collapse; }
-.list th { position: sticky; top: 0; z-index: 1; height: 28px; padding: 0 8px; background: var(--pane); color: var(--text-3); font-size: 12px; font-weight: 400; text-align: left; }
+.list th { font-family: var(--body); position: sticky; top: 0; z-index: 1; height: 28px; padding: 0 8px; background: var(--pane); color: var(--text-3); font-size: 12px; font-weight: 400; text-align: left; }
 .list td { height: 34px; padding: 0 8px; color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .list tbody tr:hover td { background: var(--hover); }
 .list td:first-child { border-radius: 7px 0 0 7px; }
@@ -272,7 +282,7 @@ textarea { resize: vertical; }
 .tick-label { position: absolute; top: 4px; transform: translateX(-50%); white-space: nowrap; }
 .tick-label:first-child { transform: none; }
 .lane-title { display: grid; align-content: center; min-width: 0; padding-right: 16px; }
-.lane-title :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.lane-title :is(b, small) { font-family: var(--body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .lane-title small { font-size: 12px; }
 .track { position: relative; height: 58px; margin-right: 24px; }
 .grid-line { position: absolute; inset-block: 0; width: 1px; background: rgba(255, 255, 255, 0.035); }

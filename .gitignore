@@ -12,3 +12,4 @@ data/
 *.db-wal
 .DS_Store
 *.private.md
+apps/web/public/satoshi-variable.woff2

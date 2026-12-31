@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "predev": "node prepare-font.mjs",
+    "prebuild": "node prepare-font.mjs",
     "dev": "vite --port 5173",
     "build": "vite build",
     "preview": "vite preview"
@@ -10,7 +12,7 @@
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
-    "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource-variable/geist": "^6.0.2",
     "lucide-react": "^1.96.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
