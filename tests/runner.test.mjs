@@ -264,7 +264,8 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     await s.until(async () => (await s.card(id)).steps.current === "Edits sum.js");
     assert.match(show(s, id, "sum.js"), /part of the work/);
     await s.call("POST", `/api/jobs/${id}/cancel`);
-    await s.until(() => s.git("worktree", "list").split("\n").length === 1);
+    // Git can fail for a moment while the runner removes the folder.
+    await s.until(() => { try { return s.git("worktree", "list").split("\n").length === 1; } catch { return false; } });
   });
 
   test("a task at its time limit moves aside with its work", async (t) => {
@@ -521,6 +522,7 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     assert.equal(busyOrders.start.length, 1);
     assert.equal(busyOrders.nextPollMs, 2_000);
     const runId = busyOrders.start[0].id;
+    broker1.close();
     db1.close();
 
     // Simulated restart: brand new DB handle, fresh RunnerBroker (empty RAM maps), fresh RepositoryJobs
@@ -548,6 +550,7 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     assert.equal(verifications.length, 1);
     assert.equal(verifications[0].criticReview?.score, 94);
     assert.equal(verifications[0].criticReview?.verdict, "PASS");
+    broker2.close();
     db2.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   });

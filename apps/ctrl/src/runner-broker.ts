@@ -38,6 +38,7 @@ export class RunnerBroker {
   private recoveredHandler?: (jobId: string, result: RunResult) => void;
   private ready = "";
   private offeredFolders = "";
+  private readonly watch: NodeJS.Timeout;
 
   /** A runner that is silent for `lostAfterMs` counts as stopped. */
   constructor(
@@ -48,10 +49,15 @@ export class RunnerBroker {
     private readonly idlePollMs = 3_000,
     private readonly governor?: ResourceGovernor,
   ) {
-    setInterval(() => {
+    this.watch = setInterval(() => {
       this.dropLostRunners();
       this.checkReady();
     }, Math.min(5_000, lostAfterMs / 2)).unref();
+  }
+
+  /** Stops the check for lost runners. Call this before the database closes. */
+  close(): void {
+    clearInterval(this.watch);
   }
 
   /** Called when a result arrives for a run persisted before a ctrl restart. */

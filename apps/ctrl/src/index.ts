@@ -67,6 +67,7 @@ serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => 
 
 process.on("SIGINT", () => {
   scheduler.stopCronLoop();
+  broker.close();
   db.close();
   process.exit(0);
 });
