@@ -92,13 +92,14 @@ const HELP = `Usage: nightshift runner [--agent <name>]... [--repo <folder>]... 
 Lets Nightshift change code in your repositories with an agent on this computer.
 Each task works in a separate copy, on its own branch. Your folder does not change, and nothing is pushed.
 
-  --agent  The agent that does the work: ${Object.keys(AGENTS).join(", ")}. You can omit this if only one is installed.
+  --agent  The agent that does the work: ${Object.keys(AGENTS).join(", ")}. Omit to use all installed agents.
            Use it again for more agents. The first one works first. At its limit, the next one continues.
            To set a model, add it after "=", for example --agent pi=openrouter/<model>.
   --model  The model, when you use one agent. The default is the model of the agent.
   --repo   A Git repository to offer. Use it again for more repositories. The default is the current folder.
-  --test   The command that checks a change. The default is "npm test", if package.json has a test script.
-  --setup  The command that prepares a new copy. The default is "npm ci", if the repository has a package-lock.json.
+  --test   The command that checks a change. Defaults to .nightshift.json or stack detection.
+  --setup  The command that prepares a new copy. Defaults to .nightshift.json or npm ci with a lockfile.
+           Give each flag once for all repos or once per --repo in order. Use "" to skip.
 
   --check-on-worker  Run the tests again on the Nightshift worker, which has no network and no login.
                      This sends the files of the branch to your worker. The tests must not need an installation.
@@ -119,17 +120,38 @@ const hideHome = (text: string) => text.replaceAll(os.homedir(), "~");
 const say = (text: string) => console.log(`${new Date().toLocaleTimeString()}  ${text}`);
 
 /** The commands come from the user or from the user's own files. They never come from the control service. */
-function defaultCommands(root: string): { test?: string; setup?: string } {
-  let scripts: Record<string, string> = {};
-  try {
-    scripts = (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { scripts?: typeof scripts }).scripts ?? {};
-  } catch {
-    // Not a Node.js project.
+export function defaultCommands(root: string): { test?: string; setup?: string } {
+  const has = (file: string) => fs.existsSync(path.join(root, file));
+  const read = (file: string) => JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
+  const commands: { test?: string; setup?: string } = {};
+  if (has("package.json")) {
+    if (read("package.json").scripts?.test) commands.test = "npm test";
+    if (has("package-lock.json")) commands.setup = "npm ci";
   }
-  return {
-    test: scripts.test ? "npm test" : undefined,
-    setup: fs.existsSync(path.join(root, "package-lock.json")) ? "npm ci" : undefined,
-  };
+  if (!commands.test) {
+    if (has("pyproject.toml") || has("pytest.ini")) commands.test = "python -m pytest";
+    else if (has("go.mod")) commands.test = "go test ./...";
+    else if (has("Cargo.toml")) commands.test = "cargo test";
+    else if (has("project.godot") && has("scripts/tests/smoke_test.gd")) {
+      commands.test = "godot --headless --path . --script res://scripts/tests/smoke_test.gd";
+    }
+  }
+  if (has(".nightshift.json")) {
+    const local = read(".nightshift.json");
+    if (!local || typeof local !== "object" || Array.isArray(local)) throw new Error("Expected an object in .nightshift.json");
+    for (const key of ["setup", "test"] as const) {
+      if (!Object.hasOwn(local, key)) continue;
+      if (typeof local[key] !== "string") throw new Error(`Expected a string for ${key} in .nightshift.json`);
+      commands[key] = local[key];
+    }
+  }
+  return commands;
+}
+
+export function repoCommand(values: string[] | undefined, index: number, count: number): string | undefined {
+  if (!values || values.length === 1) return values?.[0];
+  if (values.length !== count) throw new Error("Specify --test and --setup once or once per repository in order");
+  return values[index];
 }
 
 function promptFor(request: RunRequest, earlierWork: boolean): string {
@@ -258,9 +280,7 @@ async function selectAgents(values: string[], model?: string): Promise<Array<{ a
   }
   const found = await Promise.all(Object.entries(AGENTS).map(([key, a]) => a.detect().then(() => [key], () => [])));
   const names = found.flat();
-  if (names.length === 1) return [{ agent: AGENTS[names[0]!]!, model }];
-  // Do not guess. Each agent has its own login and its own cost.
-  if (names.length > 1) throw new Error(`Select the agent that does the work, for example --agent ${names[0]}. You can select more than one: ${names.join(", ")}`);
+  if (names.length) return selectAgents(names, model);
   throw new Error(`No agent is installed on this computer. Install one of these: ${Object.keys(AGENTS).join(", ")}`);
 }
 
@@ -269,8 +289,8 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     args,
     options: {
       repo: { type: "string", multiple: true },
-      test: { type: "string" },
-      setup: { type: "string" },
+      test: { type: "string", multiple: true },
+      setup: { type: "string", multiple: true },
       model: { type: "string" },
       agent: { type: "string", multiple: true },
       "check-on-worker": { type: "boolean", default: false },
@@ -282,12 +302,18 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
   if (values.help) return console.log(HELP);
 
   const repositories = new Map<string, OfferedRepository>();
-  for (const folder of values.repo ?? ["."]) {
+  const folders = values.repo ?? ["."];
+  for (const [index, folder] of folders.entries()) {
     const repo = await openRepository(folder);
     if (!/^[\w-][\w.-]{0,99}$/.test(repo.name)) throw new Error(`Rename the folder "${repo.name}". Use letters, numbers, "-", "_", and "."`);
     if (repositories.has(repo.name)) throw new Error(`Two repositories have the name ${repo.name}`);
     const defaults = defaultCommands(repo.root);
-    repositories.set(repo.name, { ...repo, test: values.test ?? defaults.test, setup: values.setup ?? defaults.setup, github: await githubName(repo) });
+    repositories.set(repo.name, {
+      ...repo,
+      test: repoCommand(values.test, index, folders.length) ?? defaults.test,
+      setup: repoCommand(values.setup, index, folders.length) ?? defaults.setup,
+      github: await githubName(repo),
+    });
   }
   const agents: AgentChoice[] = [];
   console.log("Nightshift runner\n");
@@ -297,6 +323,10 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     });
     const sandbox = agent.needsSandbox && !values["no-sandbox"];
     if (sandbox && !(await sandboxWorks())) {
+      if (!values.agent) {
+        console.warn(`Skipping ${agent.name} because the required OS sandbox is unavailable.`);
+        continue;
+      }
       throw new Error(
         `${agent.name} has no sandbox, and Nightshift cannot start its own here. It works on macOS (sandbox-exec) and Linux (bubblewrap/bwrap). To run without a sandbox, add --no-sandbox.`,
       );
@@ -306,6 +336,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     if (agent.needsSandbox && !sandbox) console.log("            WARNING: This agent has no sandbox. It can change every file of your user.");
   }
   console.log("");
+  if (!agents.length) throw new Error("No installed agent can run with the required sandbox");
   const setup: RunnerSetup = { agents, paused: new Map(), checkOnWorker: values["check-on-worker"] };
 
   for (const r of repositories.values()) {
