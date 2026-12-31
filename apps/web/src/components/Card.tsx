@@ -30,7 +30,7 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
   const about = [
     card.priority !== "normal" && ["tonight", "working"].includes(card.column) && PRIORITY_LABEL[card.priority],
     card.revision > 1 && `Rev ${card.revision}`,
-    card.status === "COMPLETED" && (card.acceptance === "ACCEPTED" ? "Accepted" : "Verified · Pending review"),
+    card.status === "COMPLETED" && (card.acceptance === "ACCEPTED" ? "Accepted" : "To review"),
     card.steps.total > 0 && card.status !== "COMPLETED" && `${card.steps.done}/${card.steps.total} steps`,
     card.sample && card.steps.done > 0 && "Sample result",
     card.agent,

@@ -113,7 +113,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
               )}
 
               <div className="buttons">
-                <button type="button" className="button button-primary" onClick={() => onSelectProject(p.key)}>
+                <button type="button" className="button button-strong" onClick={() => onSelectProject(p.key)}>
                   Open board
                 </button>
                 {p.tonight > 0 && (

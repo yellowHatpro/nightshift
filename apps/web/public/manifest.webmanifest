@@ -3,7 +3,7 @@
   "short_name": "Nightshift",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#101114",
-  "theme_color": "#101114",
+  "background_color": "#070808",
+  "theme_color": "#070808",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
 }

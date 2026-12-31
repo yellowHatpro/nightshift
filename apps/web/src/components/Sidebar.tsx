@@ -1,17 +1,17 @@
 import { Sunrise, BookText, Bot, ChevronDown, FileText, FolderGit2, PanelLeft, Play, Plus, Search, Settings2, SquareKanban } from "lucide-react";
 import { useState } from "react";
 import { api, type Board, type BoardCard, type BoardColumn, type Health } from "../api";
-import { cardsIn, COLUMNS, duration, MOD, Sign, signOf, SourceMark, startsNext, useAction, workedMs } from "../ui";
+import { cardsIn, COLUMNS, Count, duration, MOD, Sign, signOf, SourceMark, startsNext, tokens, useAction, workedMs } from "../ui";
 import { ProjectSwitcher, type ProjectItem } from "./ProjectSwitcher";
 
 export type Page = "tasks" | "briefing" | "projects" | "agents" | "files" | "memory";
 export const PAGES = [
-  { key: "tasks", label: "Board", icon: SquareKanban },
-  { key: "briefing", label: "Briefing", icon: Sunrise },
-  { key: "projects", label: "Projects", icon: FolderGit2 },
-  { key: "agents", label: "Agents", icon: Bot },
-  { key: "files", label: "Files", icon: FileText },
-  { key: "memory", label: "Memory", icon: BookText },
+  { key: "tasks", label: "Board", about: "What your agents do tonight", icon: SquareKanban },
+  { key: "briefing", label: "Briefing", about: "Approve and review the work of the night", icon: Sunrise },
+  { key: "projects", label: "Projects", about: "Repositories and connected folders", icon: FolderGit2 },
+  { key: "agents", label: "Agents", about: "Limits, reserves, and usage", icon: Bot },
+  { key: "files", label: "Files", about: "Everything that your tasks made", icon: FileText },
+  { key: "memory", label: "Memory", about: "What all agents remember", icon: BookText },
 ] as const;
 
 // The tasks that need the user come first.
@@ -43,11 +43,19 @@ export function Sidebar(props: SidebarProps) {
   return (
     <>
       <div className="side-head">
-        <b>Nightshift</b>
+        <Moon />
+        <span>
+          <b>Nightshift</b>
+          <small>Works while you sleep</small>
+        </span>
         <button type="button" className="icon-button" aria-label="Hide the sidebar" title={`Hide the sidebar (${MOD}B)`} onClick={props.onHide}>
           <PanelLeft size={15} />
         </button>
       </div>
+
+      <button type="button" className="search" onClick={props.onSearch}>
+        <Search size={15} /> Search <kbd>{MOD}K</kbd>
+      </button>
 
       <ProjectSwitcher
         projects={projects}
@@ -58,19 +66,16 @@ export function Sidebar(props: SidebarProps) {
         onAllProjects={() => props.onPage("projects")}
       />
 
-      <button type="button" className="search" onClick={props.onSearch}>
-        <Search size={14} /> Search or run <kbd>{MOD}K</kbd>
-      </button>
-
       <nav aria-label="Pages">
         {PAGES.map(({ key, label, icon: Icon }) => (
           <button key={key} type="button" className="item" aria-current={props.page === key ? "page" : undefined} onClick={() => props.onPage(key)}>
-            <Icon size={14} /> {label}
+            <Icon size={16} /> {label} <Count n={toDo(key, cards)} live={key === "tasks"} />
           </button>
         ))}
       </nav>
 
       <div className="side-tasks">
+        {cards.length > 0 && <p className="side-label">Tasks</p>}
         {GROUPS.map((key) => {
           const groupCards = cardsIn(key, cards);
           return groupCards.length > 0 && <Group key={key} column={key} groupCards={groupCards} {...props} />;
@@ -84,6 +89,8 @@ export function Sidebar(props: SidebarProps) {
         </button>
       </div>
 
+      <Allowance agents={board?.agents ?? []} onOpen={() => props.onPage("agents")} />
+
       <button type="button" className="side-foot" onClick={props.onSystem}>
         <i className={`sign ${health?.worker.ok ? "sign-done" : "sign-failed"}`} />
         <span>
@@ -92,6 +99,50 @@ export function Sidebar(props: SidebarProps) {
         <Settings2 size={14} />
       </button>
     </>
+  );
+}
+
+/** The number of tasks that a page shows as active: work in progress, or work for the user. */
+export function toDo(page: Page, cards: BoardCard[]): number {
+  if (page === "tasks") return cards.filter((c) => c.column === "working").length;
+  if (page !== "briefing") return 0;
+  return cards.filter((c) => c.actions.length > 0 || (c.status === "COMPLETED" && c.acceptance === "PENDING_REVIEW")).length;
+}
+
+function Moon() {
+  return (
+    <svg className="brand" width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+      <path d="M23.6 19.4A8 8 0 0 1 14.6 10a8 8 0 1 0 9 9.4z" />
+    </svg>
+  );
+}
+
+/** The tokens that the agents used in the last five hours, and the part of the allowance that is left. */
+function Allowance({ agents, onOpen }: { agents: Board["agents"]; onOpen: () => void }) {
+  const live = agents.filter((a) => a.connected || a.used.fiveHours > 0);
+  const limited = live.filter((a) => a.effectiveAllowance?.fiveHours);
+  const shown = limited.length > 0 ? limited : live;
+  if (shown.length === 0) return null;
+  const used = shown.reduce((n, a) => n + a.used.fiveHours, 0);
+  const max = limited.reduce((n, a) => n + a.effectiveAllowance.fiveHours!.usableMax, 0);
+  return (
+    <button
+      type="button"
+      className="allowance"
+      title={live.map((a) => `${a.name}: ${tokens(a.used.fiveHours)} tokens in 5 hours`).join("\n")}
+      onClick={onOpen}
+    >
+      {max > 0 && (
+        <svg viewBox="0 0 200 64" aria-hidden="true">
+          <path className="arc" pathLength={100} d="M12 62A110 110 0 0 1 188 62" />
+          {used > 0 && <path className="arc arc-used" pathLength={100} strokeDasharray={`${Math.min(100, (used / max) * 100)} 200`} d="M12 62A110 110 0 0 1 188 62" />}
+        </svg>
+      )}
+      <b>
+        {tokens(used)} {max > 0 && <small>/ {tokens(max)}</small>}
+      </b>
+      <span>{max > 0 ? `${limited.map((a) => a.name).join(", ")} tokens, 5 hours` : "Tokens in the last 5 hours"}</span>
+    </button>
   );
 }
 

@@ -5,14 +5,15 @@ import { Briefing } from "./components/Briefing";
 import { Agents } from "./components/Agents";
 import { AddTask, PasswordDialog, ProjectSetup, SystemStatus, useHealth } from "./components/Dialogs";
 import { Kanban } from "./components/Kanban";
+import { Overview } from "./components/Overview";
 import { Palette, type Command } from "./components/Palette";
 import { ProjectsPage } from "./components/Projects";
 import { deriveProjects, matchesProject, ProjectBadge, type ProjectItem } from "./components/ProjectSwitcher";
-import { PAGES, Sidebar, type Page } from "./components/Sidebar";
+import { PAGES, Sidebar, toDo, type Page } from "./components/Sidebar";
 import { TaskDetail } from "./components/TaskDetail";
 import { Files, ListView, Memory, Timeline } from "./components/Views";
 import { Logo } from "./logos";
-import { COLUMNS, duration, MOD, Sign, signOf, SourceMark, Spinner, tokens, useAction, workedMs } from "./ui";
+import { COLUMNS, Count, duration, MOD, Sign, signOf, SourceMark, Spinner, useAction, workedMs } from "./ui";
 
 type View = "board" | "list" | "timeline";
 const VIEWS = [
@@ -251,36 +252,54 @@ export function App() {
       )}
 
       <div className="window">
-        <div className="tabbar">
-          {!side.shown && (
-            <button type="button" className="icon-button" aria-label="Show the sidebar" title={`Show the sidebar (${MOD}B)`} onClick={() => side.setShown(true)}>
-              <PanelLeft size={15} />
-            </button>
-          )}
-          <div className="tabs">
-            <div className={`tab ${openCard ? "" : "tab-open"}`}>
-              <button type="button" aria-current={openCard ? undefined : "page"} onClick={() => setOpenId(undefined)}>
-                <current.icon size={14} /> {current.label}
+        <main className="pane">
+          <header className="page-head">
+            {!side.shown && (
+              <button type="button" className="icon-button" aria-label="Show the sidebar" title={`Show the sidebar (${MOD}B)`} onClick={() => side.setShown(true)}>
+                <PanelLeft size={16} />
+              </button>
+            )}
+            <current.icon className="page-icon" size={22} strokeWidth={1.6} />
+            <div className="page-title">
+              <h1>
+                {current.label} <Count n={toDo(page, projectCards)} live={page === "tasks"} />
+              </h1>
+              <p>{current.about}</p>
+            </div>
+            <div className="page-actions">
+              {!openCard && page === "projects" && (
+                <button type="button" className="button" onClick={() => openTriage()}>
+                  <Plus size={15} /> Attach repository
+                </button>
+              )}
+              {!openCard && (page === "files" || page === "memory") && (
+                <input type="search" className="find" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />
+              )}
+              {board && <Night board={board} />}
+              <button type="button" className="icon-button icon-boxed" aria-label="Create a task" title="Create a task (N)" onClick={() => setDialog("add")}>
+                <Plus size={16} />
               </button>
             </div>
-            {openTabs.map((c) => (
-              <div key={c.id} className={`tab ${c === openCard ? "tab-open" : ""}`} onAuxClick={(e) => e.button === 1 && closeTask(c.id)}>
-                <button type="button" aria-current={c === openCard ? "page" : undefined} title={c.title} onClick={() => setOpenId(c.id)}>
-                  <SourceMark name={c.source} /> <span>{c.title}</span> <Sign state={signOf(c)} />
-                </button>
-                <button type="button" className="tab-close" aria-label={`Close ${c.title}`} onClick={() => closeTask(c.id)}>
-                  <X size={12} />
+          </header>
+          {openTabs.length > 0 && (
+            <div className="tabs">
+              <div className={`tab ${openCard ? "" : "tab-open"}`}>
+                <button type="button" aria-current={openCard ? undefined : "page"} onClick={() => setOpenId(undefined)}>
+                  <current.icon size={14} /> <span>{current.label}</span>
                 </button>
               </div>
-            ))}
-            <button type="button" className="icon-button" aria-label="Add a task" title="Add a task (N)" onClick={() => setDialog("add")}>
-              <Plus size={15} />
-            </button>
-          </div>
-          {board && <Night board={board} />}
-        </div>
-
-        <main className="pane">
+              {openTabs.map((c) => (
+                <div key={c.id} className={`tab ${c === openCard ? "tab-open" : ""}`} onAuxClick={(e) => e.button === 1 && closeTask(c.id)}>
+                  <button type="button" aria-current={c === openCard ? "page" : undefined} title={c.title} onClick={() => setOpenId(c.id)}>
+                    <SourceMark name={c.source} /> <span>{c.title}</span> <Sign state={signOf(c)} />
+                  </button>
+                  <button type="button" className="tab-close" aria-label={`Close ${c.title}`} onClick={() => closeTask(c.id)}>
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {problem && (
             <p className="notice" role="alert">
               {problem}
@@ -293,17 +312,6 @@ export function App() {
             <TaskDetail key={openCard.id} card={openCard} now={now} version={version} />
           ) : page !== "tasks" ? (
             <>
-              <header className="pane-head">
-                <h1>{current.label}</h1>
-                {page === "projects" && (
-                  <button className="button button-primary push" onClick={() => openTriage()}>
-                    <Plus size={14} /> Attach repository
-                  </button>
-                )}
-                {page !== "briefing" && page !== "agents" && page !== "projects" && (
-                  <input type="search" className="find push" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />
-                )}
-              </header>
               {page === "briefing" ? (
                 <Briefing version={version} cards={all} onOpen={openTask} />
               ) : page === "projects" ? (
@@ -335,10 +343,11 @@ export function App() {
             )
           ) : (
             <>
-              <header className="pane-head">
+              <header className="overview-head">
+                <NightTitle cards={cards} now={now} />
                 <div className="views" role="group" aria-label="View">
                   {VIEWS.map(({ key, label, icon: Icon }) => (
-                    <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)}>
+                    <button key={key} type="button" aria-label={label} title={label} aria-pressed={view === key} onClick={() => setView(key)}>
                       <Icon size={14} /> <span>{label}</span>
                     </button>
                   ))}
@@ -346,14 +355,14 @@ export function App() {
                 {activeProject?.slug && hasGitHub && (
                   <button
                     type="button"
-                    className="button push"
+                    className="button"
                     onClick={() => openTriage(activeProject.slug, activeProject.repositoryName)}
                   >
                     <Logo name="github" size={14} /> Triage issues
                   </button>
                 )}
                 {sources.length > 1 && (
-                  <select className={`quiet ${activeProject?.slug && hasGitHub ? "" : "push"}`} aria-label="Added by" value={source} onChange={(e) => setSource(e.target.value)}>
+                  <select className="quiet" aria-label="Added by" value={source} onChange={(e) => setSource(e.target.value)}>
                     <option value="">Added by anyone</option>
                     {sources.map((s) => (
                       <option key={s}>{s}</option>
@@ -361,8 +370,7 @@ export function App() {
                   </select>
                 )}
               </header>
-              <ShiftProgress cards={cards} agents={board?.agents ?? []} />
-              <Morning cards={cards} now={now} />
+              <Overview cards={cards} now={now} />
               {view === "list" ? (
                 <ListView cards={cards} now={now} onOpen={openTask} />
               ) : view === "timeline" ? (
@@ -474,72 +482,16 @@ function Night({ board }: { board: Board }) {
   );
 }
 
-/** Compact live shift progress bar & active agent usage summary above the Kanban board. */
-function ShiftProgress({ cards, agents }: { cards: BoardCard[]; agents: Board["agents"] }) {
-  if (cards.length === 0) return null;
-  const total = cards.length;
-  const accepted = cards.filter((c) => c.acceptance === "ACCEPTED").length;
-  const verifiedPending = cards.filter((c) => c.status === "COMPLETED" && c.acceptance !== "ACCEPTED").length;
-  const workingCount = cards.filter((c) => c.column === "working").length;
-  const queuedCount = cards.filter((c) => c.column === "tonight").length;
-  const reviewCount = cards.filter((c) => c.column === "attention" || c.column === "needs_you").length;
-  const pct = (n: number) => `${(n / total) * 100}%`;
-  const liveAgents = agents.filter((a) => a.connected);
-
+/** The state of the night. When all work ended, it says how much time the agents worked. */
+function NightTitle({ cards, now }: { cards: BoardCard[]; now: number }) {
+  const active = cards.some((c) => c.column === "working" || c.status === "QUEUED");
+  const ended = active ? [] : cards.filter((c) => c.startedAt && c.completedAt && c.column !== "tonight" && now - Date.parse(c.completedAt) < 16 * 3_600_000);
+  const total = `${cards.length} ${cards.length === 1 ? "task" : "tasks"}`;
   return (
-    <div className="shift-bar" aria-label="Shift progress">
-      <div className="shift-track" role="img" aria-label={`${accepted} accepted, ${verifiedPending} verified pending review, ${workingCount} working of ${total} tasks`}>
-        {accepted > 0 && <span className="seg seg-accepted" style={{ width: pct(accepted) }} />}
-        {verifiedPending > 0 && <span className="seg seg-verified" style={{ width: pct(verifiedPending) }} />}
-        {workingCount > 0 && <span className="seg seg-working" style={{ width: pct(workingCount) }} />}
-      </div>
-      <div className="shift-meta">
-        <span>
-          <b>{accepted + verifiedPending}/{total}</b> verified
-          {accepted > 0 && ` (${accepted} accepted)`}
-          {workingCount > 0 && ` · ${workingCount} working`}
-          {queuedCount > 0 && ` · ${queuedCount} tonight`}
-          {reviewCount > 0 && ` · ${reviewCount} need review`}
-        </span>
-        {liveAgents.length > 0 && (
-          <span className="muted">
-            {liveAgents
-              .map((a) => {
-                const max = a.effectiveAllowance?.fiveHours?.usableMax;
-                return `${a.name}: ${tokens(a.used.fiveHours)}${max ? `/${tokens(max)}` : ""} tok`;
-              })
-              .join(" · ")}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** What the night did. It shows when all work ended, for the tasks that ended in the last 16 hours. */
-function Morning({ cards, now }: { cards: BoardCard[]; now: number }) {
-  if (cards.some((c) => c.column === "working" || c.status === "QUEUED")) return null;
-  const ended = cards.filter((c) => c.startedAt && c.completedAt && c.column !== "tonight" && now - Date.parse(c.completedAt) < 16 * 3_600_000);
-  if (ended.length === 0) return null;
-  const count = (column: BoardColumn) => ended.filter((c) => c.column === column).length;
-  const parts = (
-    [
-      ["done", "done"],
-      ["needs_you", "waiting for you"],
-      ["attention", "to review"],
-      ["more_time", "out of time"],
-    ] as const
-  ).filter(([column]) => count(column) > 0);
-  return (
-    <p className="morning">
-      <b>The night is complete.</b>
-      {parts.map(([column, label]) => (
-        <span key={column} className="state">
-          <Sign state={column} /> {count(column)} {label}
-        </span>
-      ))}
-      <span>{duration(ended.reduce((ms, c) => ms + workedMs(c, now), 0))} of work</span>
-    </p>
+    <>
+      <h2>{active ? "The night is in progress" : ended.length > 0 ? "The night is complete" : "Tonight"}</h2>
+      <span className="chip">{ended.length > 0 ? `${duration(ended.reduce((ms, c) => ms + workedMs(c, now), 0))} of work` : total}</span>
+    </>
   );
 }
 

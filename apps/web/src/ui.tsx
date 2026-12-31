@@ -114,6 +114,11 @@ export function Spinner() {
   );
 }
 
+/** A small number with a dot. The dot has a glow when work is in progress. */
+export function Count({ n, live }: { n: number; live?: boolean }) {
+  return n > 0 ? <span className={`count ${live ? "count-live" : ""}`}>{n}</span> : null;
+}
+
 /** A small sign for the state of a column, a task, or a step. */
 export function Sign({ state }: { state: BoardColumn | "failed" }) {
   return state === "working" ? <Spinner /> : <i className={`sign sign-${state}`} />;
