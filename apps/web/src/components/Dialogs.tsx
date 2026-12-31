@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type FormEvent } from "react";
-import { api, type ApplyTriageResult, type DrillResult, type Health, type Priority, type TriageSession } from "../api";
+import { api, clearSavedPassword, hasSavedPassword, type ApplyTriageResult, type DrillResult, type Health, type Priority, type TriageSession } from "../api";
 import { Logo } from "../logos";
 import { Modal, minutes, useAction } from "../ui";
 
@@ -301,6 +301,7 @@ const CONNECTOR_MODE = {
 export function SystemStatus({ health, repositories, onClose }: { health?: Health; repositories: string[]; onClose: () => void }) {
   const drill = useAction();
   const [result, setResult] = useState<DrillResult>();
+  const [signedIn, setSignedIn] = useState(() => hasSavedPassword());
   const checks = result && [
     ["The worker has no secret keys", result.workerDrill.checks.zeroSecretsInWorkerEnv],
     ["The worker cannot leave its folder", result.workerDrill.checks.pathTraversalBlocked],
@@ -355,6 +356,21 @@ export function SystemStatus({ health, repositories, onClose }: { health?: Healt
           </p>
         )}
       </div>
+      {signedIn && (
+        <div className="divided">
+          <p className="muted">Your Nightshift password is saved in this browser so you are not asked on every tab.</p>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              clearSavedPassword();
+              setSignedIn(false);
+            }}
+          >
+            Sign out of this browser
+          </button>
+        </div>
+      )}
     </Modal>
   );
 }

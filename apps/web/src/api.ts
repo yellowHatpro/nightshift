@@ -162,6 +162,43 @@ export interface DrillResult {
 
 const PASSWORD_KEY = "nightshift-password";
 
+function getSavedPassword(): string | null {
+  try {
+    const saved = localStorage.getItem(PASSWORD_KEY);
+    if (saved) return saved;
+    const legacy = sessionStorage.getItem(PASSWORD_KEY);
+    if (legacy) {
+      localStorage.setItem(PASSWORD_KEY, legacy);
+      sessionStorage.removeItem(PASSWORD_KEY);
+      return legacy;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function setSavedPassword(password: string): void {
+  try {
+    localStorage.setItem(PASSWORD_KEY, password);
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
+}
+
+export function hasSavedPassword(): boolean {
+  return Boolean(getSavedPassword());
+}
+
+export function clearSavedPassword(): void {
+  try {
+    localStorage.removeItem(PASSWORD_KEY);
+    sessionStorage.removeItem(PASSWORD_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 /** Shows the password dialog. The promise rejects when the user closes the dialog. */
 type AskPassword = (wasWrong: boolean) => Promise<string>;
 let askPassword: AskPassword = () => Promise.reject(new Error("Enter the Nightshift password to continue"));
@@ -172,20 +209,20 @@ export function onPasswordNeeded(ask: AskPassword): void {
 }
 
 const authHeader = (): Record<string, string> => {
-  const password = sessionStorage.getItem(PASSWORD_KEY);
+  const password = getSavedPassword();
   return password ? { Authorization: `Bearer ${password}` } : {};
 };
 
 /** Sends a request. If the server needs the password, asks for it once and tries again. */
 async function send(url: string, init: RequestInit = {}): Promise<Response> {
   for (;;) {
-    const used = sessionStorage.getItem(PASSWORD_KEY);
+    const used = getSavedPassword();
     const res = await fetch(url, { ...init, headers: { ...init.headers, ...authHeader() } });
     if (res.status !== 401) return res;
     // Another request can store a new password while this one waits for its answer.
-    if (used !== sessionStorage.getItem(PASSWORD_KEY)) continue;
+    if (used !== getSavedPassword()) continue;
     asking ??= askPassword(used !== null)
-      .then((password) => sessionStorage.setItem(PASSWORD_KEY, password))
+      .then((password) => setSavedPassword(password))
       .finally(() => (asking = undefined));
     await asking;
   }
