@@ -53,7 +53,12 @@ const TOOLS = [
               goal: {
                 type: "boolean",
                 description:
-                  "Set true for a large goal that needs more than one agent. Needs a repository. An agent makes a plan with parts now, and the user approves it on the board before the night. Do not set it for a small task.",
+                  "Set true for a large goal that needs more than one agent. Needs a repository. An agent makes a plan with parts now, and the user approves it before the night, here with nightshift_review_plan or on the board. Do not set it for a small task.",
+              },
+              agent: {
+                type: "string",
+                description:
+                  "The agent of the runner that works first, for example Claude Code. For a goal, this agent makes the plan. Needs a repository. Set it only when the user names an agent.",
               },
               domainHint: {
                 type: "string",
@@ -86,6 +91,21 @@ const TOOLS = [
         },
       },
       required: ["jobs"],
+    },
+  },
+  {
+    name: "nightshift_review_plan",
+    description:
+      "Show, approve, or change the plan of a large goal. First use show, and give the user the parts as a short numbered list. Use approve or change only when the user says so, never by your own decision.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string", description: "The job ID of the goal." },
+        decision: { type: "string", enum: ["show", "approve", "change"] },
+        removeParts: { type: "array", items: { type: "string" }, description: "For approve: the keys of the parts that the user does not want." },
+        comment: { type: "string", description: "For change: what the user wants in the new plan. An agent then makes the plan again." },
+      },
+      required: ["jobId", "decision"],
     },
   },
   {
@@ -292,13 +312,25 @@ async function apiFetch(method: string, path: string, body?: unknown): Promise<u
   return data;
 }
 
+/** Finds the full name of an agent, so that "claude" also finds "Claude Code". */
+async function findAgent(wanted: string): Promise<string> {
+  const { agents } = (await apiFetch("GET", "/api/board")) as { agents: Array<{ name: string }> };
+  const plain = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const found = agents.filter(({ name }) => plain(name).startsWith(plain(wanted)));
+  if (found.length === 1 && plain(wanted)) return found[0]!.name;
+  throw new Error(
+    agents.length ? `Nightshift does not know the agent "${wanted}". It knows ${agents.map((a) => a.name).join(", ")}.` : 'No runner is connected. Ask the user to run "nightshift runner" in the project folder.',
+  );
+}
+
 async function handleToolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
   switch (name) {
     case "nightshift_delegate_jobs": {
       const jobs = Array.isArray(args.jobs) ? (args.jobs as Array<Record<string, unknown>>) : [];
       if (jobs.length === 0) throw new Error("At least one job is required.");
+      const agents = await Promise.all(jobs.map((j) => (j.agent ? findAgent(String(j.agent)) : undefined)));
       const created = [];
-      for (const j of jobs) {
+      for (const [i, j] of jobs.entries()) {
         const res = await apiFetch("POST", "/api/jobs", {
           title: String(j.title ?? "Nightshift Job"),
           objective: String(j.objective ?? ""),
@@ -309,6 +341,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
           priority: j.priority,
           source: clientName || undefined,
           goal: j.goal === true || undefined,
+          preferredAgent: agents[i],
           // The plan is made now, so that the user can approve it before the night.
           hold: args.startNow !== true && j.goal !== true,
           constraints: {
@@ -328,13 +361,36 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         dispatchedCount: created.length,
         nextStep:
           (missing.length > 0 ? `No runner offers ${missing.join(", ")}. Tell the user to run "nightshift runner" in that folder. ` : "") +
-          (jobs.some((j) => j.goal === true) ? "An agent makes the plan for each goal now. Ask the user to approve it on the board. " : "") +
+          (jobs.some((j) => j.goal === true) ? "An agent makes the plan for each goal now. When it is ready, show it with nightshift_review_plan and ask the user to approve it. " : "") +
           (args.startNow === true
             ? "The tasks started."
             : "Show this list to the user. When they agree, call nightshift_start_night."),
         dashboardUrl: BASE_URL,
         jobs: created,
       };
+    }
+
+    case "nightshift_review_plan": {
+      const route = `/api/jobs/${encodeURIComponent(String(args.jobId ?? ""))}`;
+      const { job } = (await apiFetch("GET", route)) as {
+        job: { title: string; status: string; note?: string; goal?: { approved: boolean; parts: Array<{ key: string; title: string; objective: string; after: string[] }> } };
+      };
+      if (!job.goal) throw new Error("This task is not a large goal, so it has no plan to approve.");
+      if (args.decision === "change") {
+        await apiFetch("POST", `${route}/change-plan`, { comment: String(args.comment ?? "") });
+        return { nextStep: "An agent makes a new plan now. Show it to the user when it is ready." };
+      }
+      const { parts, approved } = job.goal;
+      if (args.decision === "show") {
+        const nextStep = approved ? "The user approved this plan." : parts.length ? "Show the parts. Ask the user to approve, to remove parts, or to change the plan." : "The plan is not ready. Look again later.";
+        return { title: job.title, status: job.status, approved, parts, nextStep };
+      }
+      if (args.decision !== "approve") throw new Error("decision must be show, approve, or change");
+      const remove = Array.isArray(args.removeParts) ? args.removeParts.map(String) : [];
+      const unknown = remove.filter((key) => !parts.some((p) => p.key === key));
+      if (unknown.length) throw new Error(`The plan has no part ${unknown.join(", ")}. The parts are ${parts.map((p) => p.key).join(", ")}.`);
+      const result = (await apiFetch("POST", `${route}/approve-plan`, { parts: parts.map((p) => p.key).filter((key) => !remove.includes(key)) })) as object;
+      return { ...result, nextStep: "The parts wait on the board. When the user agrees, call nightshift_start_night." };
     }
 
     case "nightshift_start_night":

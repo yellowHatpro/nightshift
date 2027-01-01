@@ -153,6 +153,47 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
     );
     const boardJson = JSON.parse(boardOut);
     assert.equal(Object.values(boardJson).flat().length, 1);
+
+    // 5. Select the planner, then review and approve the plan of a goal, all through MCP
+    let rpcId = 100;
+    const tool = async (name, args) => {
+      const { result } = await sendRpc(mcp, { jsonrpc: "2.0", id: (rpcId += 1), method: "tools/call", params: { name, arguments: args } });
+      const { text } = result.content[0];
+      return result.isError ? { error: text } : JSON.parse(text);
+    };
+    const runner = async (route, body) => {
+      const res = await fetch(`${ctrlUrl}/api/runner/${route}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer nightshift-local" },
+        body: JSON.stringify(body),
+      });
+      return res.json();
+    };
+    const poll = () => runner("poll", { runnerId: "test-runner", agents: ["Codex", "Claude Code"], repositories: ["my-app"], can: ["goals"] });
+    const goal = (agent) => tool("nightshift_delegate_jobs", { jobs: [{ title: "Large work", objective: "Do the large work", repository: "my-app", goal: true, agent }] });
+
+    assert.match((await goal("claude")).error, /No runner is connected/);
+    await poll();
+    assert.match((await goal("gemini")).error, /knows .*Codex/);
+    const { jobs } = await goal("claude");
+    const jobId = jobs[0].job?.id ?? jobs[0].jobId ?? jobs[0].id;
+    const { start } = await poll();
+    assert.equal(start[0].mode, "plan");
+    assert.equal(start[0].agents[0], "Claude Code");
+
+    const review = (args) => tool("nightshift_review_plan", { jobId, ...args });
+    assert.match((await review({ decision: "show" })).nextStep, /not ready/);
+    const part = (key, after = []) => ({ key, title: `Part ${key}`, objective: "- Do this part", after });
+    await runner(`runs/${start[0].id}/result`, { plan: JSON.stringify({ parts: [part("a"), part("b", ["a"]), part("c")] }) });
+    let plan;
+    for (let i = 0; i < 50 && !plan?.parts?.length; i += 1) {
+      await new Promise((r) => setTimeout(r, 100));
+      plan = await review({ decision: "show" });
+    }
+    assert.deepEqual(plan.parts.map((p) => p.key).sort(), ["a", "b", "c"]);
+    assert.match((await review({ decision: "approve", removeParts: ["z"] })).error, /no part z/);
+    assert.equal((await review({ decision: "approve", removeParts: ["c"] })).parts.length, 2);
+    assert.equal((await review({ decision: "show" })).approved, true);
   } finally {
     mcp.kill("SIGTERM");
     ctrl.kill("SIGTERM");

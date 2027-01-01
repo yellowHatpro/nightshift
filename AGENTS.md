@@ -223,7 +223,7 @@ No task may block the others (no starvation):
 A goal is one large task that Nightshift divides into parts. It is a job with `goal`. Each part is a normal job with `goalId` and `after`.
 
 1. **Plan:** A local agent reads the code in a separate copy and writes `.nightshift-plan.json` (1 to 8 parts). The runner removes the copy and its branch, so a plan never changes code. The plan is untrusted text: `readGoalPlan` checks its form, its size, and its order. A bad plan gets one more attempt.
-2. **Approve:** The goal waits in **Needs you**. The user approves all parts or some of them, or asks for a different plan. No part runs before this.
+2. **Approve:** The goal waits in **Needs you**. The user approves all parts or some of them, or asks for a different plan, on the board or in an agent (`nightshift_review_plan`). No part runs before this.
 3. **Parts:** A part starts only when the parts in `after` are complete. It starts from their branches. When the user removes a part, the parts before it take its place. When a part stops, the parts after it wait, and their cards say why.
 4. **Combine:** The goal runs last. The runner merges the branches of all parts and runs the tests. An agent works only when there is a conflict or a failed test. A conflict that stays is never **Done**.
 

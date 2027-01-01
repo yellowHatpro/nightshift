@@ -16,6 +16,8 @@ Use this skill whenever the user wants to hand off work asynchronously instead o
 3. **For a code change, use the repository.** Set `repository` to the folder name of the Git repository (not the path). The user must run `nightshift runner --agent <claude|codex|opencode|pi>` in that folder. The user can repeat `--agent`, so that the next agent continues when the first one is at its limit. If the reply says that no runner offers it, tell the user before they sleep. Uncommitted work is not in the copy, so ask the user to commit first.
 4. **Add the tasks to the board.** Call `nightshift_delegate_jobs` with `{ jobs: [...] }`. Set a `priority` and a `timeLimitMinutes` for each task.
    - **CLI fallback:** `node apps/cli/dist/index.js run "<objective>" --title "<title>" --repo <folder-name> --hold`
+   - **Large goal:** Set `goal: true`. If the user names an agent for the plan, set `agent`, for example `Claude Code`.
+   - When the plan is ready, call `nightshift_review_plan` with `show`. Give the user a short numbered list. Use `approve` or `change` only after the user decides.
 5. **Ask how much of the plan Nightshift can use.** `nightshift_board` shows the agents, what they used, and their allowance. If the user wants to keep a part of the plan for the day, call `nightshift_set_allowance`.
 6. **Show the list and the board URL** (`$NIGHTSHIFT_URL`, default `http://127.0.0.1:8080`). Ask the user to agree.
 7. **Start the night.** After the user agrees, call `nightshift_start_night`. Then tell the user that they can go to sleep.
