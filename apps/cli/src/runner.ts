@@ -60,6 +60,7 @@ interface RunResult extends Partial<Report> {
   usage?: AgentUse[];
   timedOut?: boolean;
   waits?: boolean;
+  runnerStopped?: boolean;
   error?: string;
   log?: ActiveRun["log"];
   onWorker?: { archive: string } | { error: string };
@@ -504,6 +505,10 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
   const active = new Map<string, ActiveRun>();
   const quit = new AbortController();
   for (const name of ["SIGINT", "SIGTERM"] as const) process.once(name, () => quit.abort());
+  quit.signal.addEventListener("abort", () => {
+    say("Stops the agents and saves the work.");
+    for (const run of active.values()) run.stop.abort();
+  });
 
   const start = (request: RunRequest) => {
     const repo = repositories.get(request.repository);
@@ -524,7 +529,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
       if (run.stop.signal.aborted) {
         say(`Stopped ${request.title}`);
         // The task ended for the control service, but the usage still counts.
-        return send("POST", `/api/runner/runs/${request.id}/result`, { usage: run.usage }).catch(() => undefined);
+        return send("POST", `/api/runner/runs/${request.id}/result`, { usage: run.usage, runnerStopped: quit.signal.aborted }).catch(() => undefined);
       }
       const state = result.error ? "Failed " : result.waits ? "Waits  " : result.timedOut ? "No time" : result.test?.passed || result.review?.verdict === "PASS" ? "Passed " : "Ended  ";
       say(`${state} ${request.title}`);
@@ -606,7 +611,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     await wait(active.size > 0 ? Math.min(1000, nextWaitMs) : nextWaitMs, quit.signal);
   }
 
-  say("Stops and saves the work.");
+  // A poll that was open during the stop can start a run.
   for (const run of active.values()) run.stop.abort();
   await Promise.all([...active.values()].map((r) => r.done));
   process.exit(0);

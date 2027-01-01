@@ -602,3 +602,24 @@ test("the report counts only what is true for each task", () => {
   db.updateJob(goal, { status: "COMPLETED", startedAt: at(1), completedAt: at(0) });
   assert.deepEqual([buildReport(db).tested, buildReport(db).needsYou], [2, 0]);
 });
+
+test("stop all also holds the tasks without a repository, and they keep their finished steps", async () => {
+  let release;
+  let runs = 0;
+  const { db, scheduler, add } = setup({ steps: 2, run: () => ((runs += 1) === 1 ? new Promise((resolve) => (release = resolve)) : undefined) });
+  const { job } = add("Research");
+  await until(() => release);
+  assert.deepEqual(scheduler.stopAll().map((j) => j.id), [job.id]);
+  release();
+  await later(50);
+  assert.equal(runs, 1);
+  assert.equal(db.getJob(job.id).place.paused, true);
+  // A restart does not start the work again.
+  scheduler.recoverInterruptedJobs();
+  const other = add("Other").job;
+  await later(30);
+  assert.equal(db.getJob(other.id).status, "QUEUED");
+  scheduler.resumeAll();
+  await until(() => [job, other].every((j) => db.getJob(j.id).status === "COMPLETED"));
+  assert.equal(runs, 4);
+});

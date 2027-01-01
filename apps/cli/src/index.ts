@@ -59,7 +59,8 @@ Usage:
   nightshift board                   Show Kanban status board of all jobs
   nightshift status <job-id>         Inspect tasks, checkpoints, artifacts, and receipts for a job
   nightshift pause <job-id>          Stop the agent and save its work
-  nightshift resume <job-id>         Continue a paused or stopped job
+  nightshift stop                    Stop all agents on all computers and save their work
+  nightshift resume [job-id]         Continue a paused job. Without an id, continue after "nightshift stop"
   nightshift tell <job-id> "<text>"  Send the agent a message. It continues with it
   nightshift briefing                Print your consolidated Morning Briefing
   nightshift report                  Print a short report of the last night, as Markdown
@@ -281,10 +282,20 @@ async function main(): Promise<void> {
       case "status":
         await cmdStatus(positional[0] ?? "", jsonOut);
         break;
+      case "stop": {
+        const { paused } = await apiFetch<{ paused: string[] }>("POST", "/api/stop-all");
+        console.log(`All agents stop. ${paused.length} ${paused.length === 1 ? "task is" : "tasks are"} paused, and the work is saved.\nTo continue, run: nightshift resume`);
+        break;
+      }
       case "pause":
       case "resume":
       case "tell": {
         const [id, ...words] = positional;
+        if (cmd === "resume" && !id) {
+          const { resumed } = await apiFetch<{ resumed: string[] }>("POST", "/api/resume-all");
+          console.log(`Nightshift works again. ${resumed.length} ${resumed.length === 1 ? "task continues" : "tasks continue"}.`);
+          break;
+        }
         if (!id || (cmd === "tell" && words.length === 0)) throw new Error(`Usage: nightshift ${cmd} <job-id>${cmd === "tell" ? ' "<text>"' : ""}`);
         const [route, body] = cmd === "tell" ? ["message", { text: words.join(" ") }] : [cmd === "pause" ? "pause" : "continue", undefined];
         const { job } = await apiFetch<{ job: { status: string } }>("POST", `/api/jobs/${encodeURIComponent(id)}/${route}`, body);

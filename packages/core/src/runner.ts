@@ -157,6 +157,8 @@ export const RunResultSchema = z.object({
   timedOut: z.boolean().default(false),
   /** True when every agent is at a limit. The work is saved, and it continues when an agent can work again. */
   waits: z.boolean().default(false),
+  /** True when the user stopped the runner. The work is saved, and it continues when a runner connects again. */
+  runnerStopped: z.boolean().default(false),
   /** Set when the user wants a second test run on the worker. The archive is the branch, as a tar.gz file in Base64. */
   onWorker: z.union([z.object({ archive: z.string().min(1).max(7_000_000) }), z.object({ error: z.string().max(500) })]).optional(),
   /** Set when the agent could not do the work, for example when it is not logged in. */

@@ -1370,6 +1370,18 @@ export class NightshiftDB {
     this.db.prepare("INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)").run(`rules:${project}`, JSON.stringify(text));
   }
 
+  /** Set while the user stopped all work. `jobs` are the tasks that the stop paused. */
+  getStop(): { at: string; jobs: string[] } | undefined {
+    const row = this.db.prepare("SELECT value_json FROM settings WHERE key = 'stop_all'").get() as { value_json: string } | undefined;
+    return row && (JSON.parse(row.value_json) as { at: string; jobs: string[] });
+  }
+
+  saveStop(stop: { at: string; jobs: string[] } | undefined): void {
+    queueMicrotask(() => this.events.emit("change"));
+    if (stop) this.db.prepare("INSERT OR REPLACE INTO settings (key, value_json) VALUES ('stop_all', ?)").run(JSON.stringify(stop));
+    else this.db.prepare("DELETE FROM settings WHERE key = 'stop_all'").run();
+  }
+
   saveReservePolicy(policy: ReservePolicy): void {
     queueMicrotask(() => this.events.emit("change"));
     this.db

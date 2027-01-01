@@ -1,5 +1,5 @@
 import { InstallBanner } from "./components/RunnerSetup";
-import { Columns3, FolderGit2, List, PanelLeft, Play, Plus, Settings2, SquareChartGantt, X } from "lucide-react";
+import { Columns3, FolderGit2, List, PanelLeft, Play, Plus, Settings2, Square, SquareChartGantt, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
 import { api, onPasswordNeeded, watchBoard, type Board, type BoardCard, type BoardColumn, type Workspace } from "./api";
 import { Briefing } from "./components/Briefing";
@@ -217,7 +217,12 @@ export function App() {
   const commands = (): Command[] => [
     { id: "projects", label: "Set up / triage a project", icon: <FolderGit2 size={14} />, run: () => openTriage(activeProject?.slug, activeProject?.repositoryName) },
     { id: "add", label: "Create task", hint: "N", icon: <Plus size={14} />, run: () => setDialog("add") },
-    ...(board?.ready ? [{ id: "start", label: "Start the night", icon: <Play size={14} />, run: () => void api.startNight().catch((e: Error) => setProblem(e.message)) }] : []),
+    ...(board?.stopped
+      ? [{ id: "resume-all", label: "Resume all agents", icon: <Play size={14} />, run: () => void api.resumeAll().catch((e: Error) => setProblem(e.message)) }]
+      : board && isActive(board)
+        ? [{ id: "stop-all", label: "Stop all agents", icon: <Square size={14} />, run: () => void api.stopAll().catch((e: Error) => setProblem(e.message)) }]
+        : []),
+    ...(board?.ready && !board.stopped ? [{ id: "start", label: "Start the night", icon: <Play size={14} />, run: () => void api.startNight().catch((e: Error) => setProblem(e.message)) }] : []),
     ...all.map((c) => ({ id: c.id, label: c.title, hint: COLUMNS.find((k) => k.key === c.column)!.title, icon: <SourceMark name={c.source} />, run: () => openTask(c.id) })),
     ...VIEWS.map(({ key, label, icon: Icon }) => ({ id: key, label: `Go to ${label}`, icon: <Icon size={14} />, run: () => openView(key) })),
     ...PAGES.slice(1).map(({ key, label, icon: Icon }) => ({ id: key, label: `Go to ${label}`, icon: <Icon size={14} />, run: () => openPage(key) })),
@@ -354,7 +359,7 @@ export function App() {
           ) : (
             <>
               <header className="overview-head">
-                <NightTitle cards={cards} now={now} />
+                <NightTitle cards={cards} now={now} stopped={board?.stopped} />
                 <div className="views" role="group" aria-label="View">
                   {VIEWS.map(({ key, label, icon: Icon }) => (
                     <button key={key} type="button" aria-label={label} title={label} aria-pressed={view === key} onClick={() => setView(key)}>
@@ -475,10 +480,13 @@ function Resizer({ width, onResize, onHide }: { width: number; onResize: (w: num
   );
 }
 
-/** Starts the night, or says that the user can sleep. */
+const isActive = (board: Board) => board.counts.working + board.counts.tonight - board.ready > 0;
+
+/** Starts the night, stops all agents, or says that the user can sleep. */
 function Night({ board }: { board: Board }) {
   const start = useAction();
-  const active = board.counts.working + board.counts.tonight - board.ready > 0;
+  const active = isActive(board);
+  const { stopped } = board;
   return (
     <div className="night">
       {start.error ? (
@@ -486,13 +494,20 @@ function Night({ board }: { board: Board }) {
           {start.error}
         </span>
       ) : (
+        (stopped || active) && <span role="status">{stopped ? "All agents are stopped" : <><Spinner /> You can go to sleep now</>}</span>
+      )}
+      {stopped ? (
+        <button type="button" className="button button-primary" disabled={start.busy} onClick={() => start.run(api.resumeAll)}>
+          <Play size={13} /> Resume all
+        </button>
+      ) : (
         active && (
-          <span role="status">
-            <Spinner /> You can go to sleep now
-          </span>
+          <button type="button" className="button" title="Stop all agents and save their work" disabled={start.busy} onClick={() => start.run(api.stopAll)}>
+            <Square size={12} /> Stop all
+          </button>
         )
       )}
-      {board.ready > 0 && (
+      {!stopped && board.ready > 0 && (
         <button type="button" className="button button-primary" disabled={start.busy} onClick={() => start.run(api.startNight)}>
           {active ? `Add ${board.ready} to this night` : "Start the night"}
         </button>
@@ -502,13 +517,13 @@ function Night({ board }: { board: Board }) {
 }
 
 /** The state of the night. When all work ended, it says how much time the agents worked. */
-function NightTitle({ cards, now }: { cards: BoardCard[]; now: number }) {
+function NightTitle({ cards, now, stopped }: { cards: BoardCard[]; now: number; stopped?: boolean }) {
   const active = cards.some((c) => isWorking(c) || c.status === "QUEUED");
   const ended = active ? [] : cards.filter((c) => c.startedAt && c.completedAt && c.column !== "tonight" && now - Date.parse(c.completedAt) < 16 * 3_600_000);
   const total = `${cards.length} ${cards.length === 1 ? "task" : "tasks"}`;
   return (
     <>
-      <h2>{active ? "The night is in progress" : ended.length > 0 ? "The night is complete" : "Tonight"}</h2>
+      <h2>{stopped ? "The night is stopped" : active ? "The night is in progress" : ended.length > 0 ? "The night is complete" : "Tonight"}</h2>
       <span className="chip">{ended.length > 0 ? `${duration(ended.reduce((ms, c) => ms + workedMs(c, now), 0))} of work` : total}</span>
     </>
   );

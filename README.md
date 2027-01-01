@@ -105,6 +105,7 @@ To select a model, add it after `=`, for example `--agent pi=openrouter/<model>`
 
 - **Pause** stops the agent and saves its work. **Resume** continues.
 - Write a message to correct the agent. It saves its work, then continues with your message.
+- **Stop all** at the top of the board stops every agent on every computer and saves the work. Nothing starts until you select **Resume all**. In a terminal, use `nightshift stop` and `nightshift resume`.
 - In a terminal, use `nightshift pause`, `nightshift resume`, or `nightshift tell <job-id> "<text>"`.
 
 **Rules:** Write your rules on the **Agents** page, one in each line. Each agent gets them with each task.

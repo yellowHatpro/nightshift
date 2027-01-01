@@ -248,6 +248,13 @@ export class RunnerBroker {
     const run = this.runs.get(id);
     const persistedJobId = !run ? this.db?.takeActiveRun(id) : null;
     if (run) this.db?.deleteActiveRun(id);
+    // This runner takes no more work. It still sends the results of its other runs.
+    const runner = result.runnerStopped ? this.runners.get(run?.runnerId ?? this.earlier.get(id)?.runnerId ?? this.stopped.get(id)?.runnerId ?? "") : undefined;
+    if (runner) {
+      Object.assign(runner, { repositories: [], onGitHub: [] });
+      // The next runner that connects must start the tasks that wait.
+      this.ready = "";
+    }
     const stoppedJobId = this.stopped.get(id)?.jobId;
     const jobId = run?.request.jobId ?? stoppedJobId ?? persistedJobId;
     if (!jobId) return false;

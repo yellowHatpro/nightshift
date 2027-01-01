@@ -22,7 +22,7 @@ Use this skill whenever the user wants to hand off work asynchronously instead o
 6. **Show the list and the board URL** (`$NIGHTSHIFT_URL`, default `http://127.0.0.1:8080`). Ask the user to agree.
 7. **Start the night.** After the user agrees, call `nightshift_start_night`. Then tell the user that they can go to sleep.
 
-**During the work:** `nightshift_job_status` shows what the agent does now. When the user wants to stop, continue, or correct it, call `nightshift_control_job` with `pause`, `resume`, or `message`.
+**During the work:** `nightshift_job_status` shows what the agent does now. When the user wants to stop, continue, or correct it, call `nightshift_control_job` with `pause`, `resume`, or `message`. To stop everything, call `nightshift_stop_all`.
 
 Tell the user what to expect. Do not promise that every task will be completed:
 - If a choice is easy to undo, Nightshift takes the safest option and puts the task in **Needs attention**.

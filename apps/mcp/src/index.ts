@@ -171,6 +171,16 @@ const TOOLS = [
     },
   },
   {
+    name: "nightshift_stop_all",
+    description:
+      "Stop all Nightshift agents on all computers and save their work, for example when the user says 'stop everything'. No task starts until you call it with resume. For one task, use nightshift_control_job.",
+    inputSchema: {
+      type: "object",
+      properties: { action: { type: "string", enum: ["stop", "resume"] } },
+      required: ["action"],
+    },
+  },
+  {
     name: "nightshift_set_allowance",
     description:
       "Set how many tokens an agent of the runner can use, so that Nightshift does not use the full plan of the user. Ask the user for the amount before the night starts. nightshift_board shows the agents, their use, and their allowance. At its allowance, an agent stops, its work is saved, and the next agent continues.",
@@ -454,6 +464,10 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       if (args.action !== "pause" && args.action !== "resume") throw new Error("action must be pause, resume, or message");
       return apiFetch("POST", `${route}/${args.action === "pause" ? "pause" : "continue"}`);
     }
+
+    case "nightshift_stop_all":
+      if (args.action !== "stop" && args.action !== "resume") throw new Error("action must be stop or resume");
+      return apiFetch("POST", `/api/${args.action}-all`);
 
     case "nightshift_set_allowance": {
       const tokens = (value: unknown) => (typeof value === "number" ? Math.round(value) : null);

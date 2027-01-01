@@ -10,6 +10,7 @@ const MOMENTS: Record<string, "start" | "good" | "warn" | "info"> = {
   "plan.ready": "info",
   "agent.stopped": "warn",
   "agent.waits": "warn",
+  "runner.stopped": "warn",
   "verification.failed": "warn",
   "review.passed": "good",
   "review.failed": "warn",

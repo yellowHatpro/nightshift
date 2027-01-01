@@ -147,6 +147,8 @@ export interface Board {
   maxParallel: number;
   /** The repositories that the connected runners offer. */
   repositories: string[];
+  /** The user stopped all agents. */
+  stopped?: boolean;
 }
 
 export interface JobDetail {
@@ -357,6 +359,8 @@ export const api = {
   governance: () => request<GovernanceSummary>("GET", "/api/governance"),
   updateReservePolicy: (policy: Partial<Omit<ReservePolicy, "morningCutoff" | "maxShiftCostUsd">> & { morningCutoff?: string | null; maxShiftCostUsd?: number | null }) =>
     request<{ policy: ReservePolicy }>("PUT", "/api/governance/policy", policy),
+  stopAll: () => request("POST", "/api/stop-all"),
+  resumeAll: () => request("POST", "/api/resume-all"),
   startNight: () => request("POST", "/api/night/start"),
   runSamples: () => request("POST", "/api/demo/run-nightshift-batch"),
   setPriority: (id: string, priority: Priority) => request("PATCH", `/api/jobs/${id}`, { priority }),

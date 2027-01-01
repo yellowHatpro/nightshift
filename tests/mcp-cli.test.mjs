@@ -196,6 +196,8 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
     assert.equal((await review({ decision: "show" })).approved, true);
 
     // 6. Rules, the report, and the controls of a task
+    assert.deepEqual(await tool("nightshift_stop_all", { action: "stop" }), { paused: [] });
+    assert.deepEqual(await tool("nightshift_stop_all", { action: "resume" }), { resumed: [] });
     assert.equal((await tool("nightshift_rules", {})).rules, "");
     await tool("nightshift_rules", { rules: "- Use pnpm" });
     assert.equal((await tool("nightshift_rules", {})).rules, "- Use pnpm");

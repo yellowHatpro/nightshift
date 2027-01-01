@@ -36,6 +36,9 @@ const DEFAULT_GRANTS: ConnectorGrant[] = [
   { connector: "search", allowedEndpoints: ["POST /search*"], blockedEndpoints: [] },
 ];
 
+/** Why a waiting task does not start while the user stopped all work. */
+export const STOPPED_NOTE = "All agents are stopped. Select Resume all to continue.";
+
 const COLUMN_TITLE: Record<BoardColumn, string> = {
   tonight: "Tonight",
   working: "Working",
@@ -191,6 +194,7 @@ export class JobScheduler {
 
   /** Starts waiting jobs while there is a free place and deterministic shift reserves allow it. */
   private pump(): void {
+    if (this.db.getStop()) return;
     for (;;) {
       if (this.governor) {
         const gate = this.governor.checkShiftGate(0);
@@ -252,8 +256,33 @@ export class JobScheduler {
     const job = this.db.getJob(jobId);
     if (!job) throw new Error("Job not found");
     if (!job.repository || !this.hasAgent(jobId)) throw new Error("No agent works on this task now");
+    return this.pauseRun(job);
+  }
+
+  /** Stops all work on all computers, and saves it. Nothing starts until resumeAll, also after a restart. */
+  stopAll(): Job[] {
+    const jobs = this.db.listJobsByStatus(["QUEUED", "PLANNING", "RUNNING", "VERIFYING"]).filter((j) => this.hasAgent(j.id));
+    const before = this.db.getStop();
+    // Save this first, so that no other task takes a free place.
+    this.db.saveStop({ at: before?.at ?? new Date().toISOString(), jobs: [...new Set([...(before?.jobs ?? []), ...jobs.map((j) => j.id)])] });
+    return jobs.map((j) => this.pauseRun(j));
+  }
+
+  /** Continues the tasks that stopAll paused. A task that the user paused before stays paused. */
+  resumeAll(): Job[] {
+    const ids = this.db.getStop()?.jobs ?? [];
+    this.db.saveStop(undefined);
+    const jobs = ids.flatMap((id) => this.db.getJob(id) ?? []).filter((j) => j.place?.paused && j.status === "NEEDS_MORE_TIME");
+    const resumed = jobs.map((j) => this.resumeJob(j));
+    this.pump();
+    return resumed;
+  }
+
+  private pauseRun(job: Job): Job {
+    const jobId = job.id;
     this.stopRun(jobId);
-    this.waitAtStep(jobId);
+    // A step on the worker ends first, and its result counts.
+    if (job.repository) this.waitAtStep(jobId);
     this.db.updateJob(jobId, {
       status: "NEEDS_MORE_TIME",
       summary: "You paused this task. Its work is saved.",
@@ -476,8 +505,9 @@ export class JobScheduler {
     if (to === "working" && job.goal?.approved) this.startNight(new Set([jobId]));
     this.pump();
     if (to === "working" && from !== to && this.db.getJob(jobId)?.status === "QUEUED" && !this.isStarting(jobId)) {
-      message =
-        job.repository && !this.repositoryJobs?.canRun(job)
+      message = this.db.getStop()
+        ? STOPPED_NOTE
+        : job.repository && !this.repositoryJobs?.canRun(job)
           ? (this.repositoryJobs?.whyWaits(job)?.note ?? "This task waits for a runner.")
           : "All places are in use. This task starts when a place is free.";
     }

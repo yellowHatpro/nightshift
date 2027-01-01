@@ -440,6 +440,56 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     assert.match(report.markdown, /1 handover at a limit/);
   });
 
+  const edited = (s, id) => s.db.listEventsForJob(id, 100).some((e) => e.type === "agent.activity" && /sum\.js/.test(e.message));
+
+  test("stop all pauses each agent and starts nothing until the user resumes", async (t) => {
+    const s = await setup(t, { maxParallel: 3 });
+    const mine = await s.add("SLOW work");
+    await s.until(async () => (await s.call("GET", `/api/jobs/${mine}`)).live);
+    await s.call("POST", `/api/jobs/${mine}/pause`);
+    const ids = [await s.add("SLOW work"), await s.add("SLOW work")];
+    for (const id of ids) await s.until(() => edited(s, id));
+
+    assert.deepEqual((await s.call("POST", "/api/stop-all")).paused.sort(), [...ids].sort());
+    assert.equal((await s.call("GET", "/api/board")).stopped, true);
+    for (const id of ids) assert.deepEqual([(await s.card(id)).paused, (await s.card(id)).column], [true, "working"]);
+    // The runner stops each agent, and the work is on the branches.
+    for (const id of ids) await s.until(async () => (await s.call("GET", `/api/jobs/${id}`)).usage.length > 0);
+    for (const id of ids) assert.match(show(s, id, "sum.js"), /part of the work/);
+
+    // Nothing starts now: not a new task, not a message, and not the night.
+    const next = await s.add("Repair it");
+    await s.call("POST", `/api/jobs/${ids[0]}/message`, { text: "Hurry up" });
+    assert.match((await s.call("POST", "/api/night/start")).error, /stopped/);
+    await later(300);
+    assert.equal(s.db.getJob(next).status, "QUEUED");
+    assert.match((await s.card(next)).note, /All agents are stopped/);
+    // A second stop keeps the list of the first one.
+    await s.call("POST", "/api/stop-all");
+
+    assert.deepEqual((await s.call("POST", "/api/resume-all")).resumed, [ids[1]]);
+    assert.equal((await s.ended(next)).column, "done");
+    assert.equal((await s.ended(ids[0])).column, "done");
+    assert.equal(s.db.getJob(ids[1]).status, "RUNNING");
+    assert.equal((await s.card(mine)).paused, true);
+  });
+
+  test("a runner that the user stops saves its work, and the task continues with the next runner", async (t) => {
+    const s = await setup(t);
+    const id = await s.add("SLOW work");
+    await s.until(() => edited(s, id));
+    s.child.kill("SIGINT");
+    await new Promise((resolve) => s.child.once("exit", resolve));
+    const card = await s.card(id);
+    assert.equal(card.status, "QUEUED");
+    assert.match(card.note, /Waits for a runner/);
+    assert.match(show(s, id, "sum.js"), /part of the work/);
+    s.startRunner();
+    await s.until(() => s.db.getJob(id).status === "RUNNING");
+    await s.call("POST", `/api/jobs/${id}/message`, { text: "Hurry up" });
+    assert.equal((await s.ended(id)).column, "done");
+  });
+
   test("the user can see, pause, and correct the work", async (t) => {
     const s = await setup(t, { maxParallel: 1 });
     const id = await s.add("SLOW TALKS SAVE-PROMPT");

@@ -185,6 +185,7 @@ export class RepositoryJobs {
   /** Ends the job when its run has no test result to check. Undefined when the run has one. */
   private endWithoutTest(jobId: string, changeId: string, checkId: string, result: RunResult): Job | undefined {
     if (result.error) return this.fail(jobId, changeId, result.error);
+    if (result.runnerStopped) return this.waitForRunner(jobId, changeId);
     if (result.waits) return this.waitForAgent(jobId, changeId);
     if (result.timedOut) {
       this.db.updateTask(changeId, { status: "PENDING", outputSummary: result.summary || undefined });
@@ -280,7 +281,8 @@ export class RepositoryJobs {
       // Only the usage of a reviewer goes to the task. Its copy of the code is gone.
       const now = this.db.getJob(jobId)!;
       this.db.updateJob(jobId, { spentUsd: Number((now.spentUsd + result.usage.reduce((sum, u) => sum + u.costUsd, 0)).toFixed(5)) });
-      if (result.waits) reason = "Every other agent is at its limit.";
+      if (result.runnerStopped) reason = "The runner stopped.";
+      else if (result.waits) reason = "Every other agent is at its limit.";
       else if (result.timedOut) reason = "The time limit of the review passed.";
       else if (result.error) reason = result.error;
     } catch (err) {
@@ -346,6 +348,7 @@ export class RepositoryJobs {
       this.save(jobId, step.id, attempt, result);
       if (isStopped()) return this.db.getJob(jobId)!;
       if (result.error) return this.fail(jobId, step.id, result.error);
+      if (result.runnerStopped) return this.waitForRunner(jobId, step.id);
       if (result.waits) return this.waitForAgent(jobId, step.id);
       if (result.timedOut) {
         this.db.updateTask(step.id, { status: "PENDING" });
@@ -383,6 +386,14 @@ export class RepositoryJobs {
     }
     this.db.updateJob(jobId, { status: "QUEUED" });
     this.log(jobId, changeId, "warn", "agent.waits", "Every agent is at its limit. The work is saved, and it continues when an agent can work again.");
+    return this.db.getJob(jobId)!;
+  }
+
+  /** The user stopped the runner. The job continues from its branch when a runner connects. */
+  private waitForRunner(jobId: string, changeId: string): Job {
+    this.db.updateTask(changeId, { status: "PENDING", ...CLEAR });
+    this.db.updateJob(jobId, { status: "QUEUED" });
+    this.log(jobId, changeId, "warn", "runner.stopped", "The runner stopped. The work is saved, and it continues when you start the runner again.");
     return this.db.getJob(jobId)!;
   }
 

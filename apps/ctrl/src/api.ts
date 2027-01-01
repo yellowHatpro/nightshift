@@ -41,7 +41,7 @@ import type { PolicyAndBriefingService } from "./policy.js";
 import type { RepositoryJobs } from "./repository-job.js";
 import { ResourceGovernor } from "./resource-governor.js";
 import type { RunnerBroker } from "./runner-broker.js";
-import type { JobScheduler } from "./scheduler.js";
+import { STOPPED_NOTE, type JobScheduler } from "./scheduler.js";
 import { isRunningOnSprite } from "./sprite-task.js";
 import { TriageService } from "./triage.js";
 import type { WorkerClient } from "./worker-client.js";
@@ -267,7 +267,7 @@ export function createApiApp(deps: ApiDeps): Hono {
 
   app.get("/api/board", (c) => {
     const model = connectors.statusSummary().find((x) => x.connector === "openrouter");
-    const board = buildBoard(db, { whyWaits: (job) => repositoryJobs.whyWaits(job), onGitHub: broker.onGitHub() });
+    const board = buildBoard(db, { whyWaits: (job) => (job.status === "QUEUED" && db.getStop() ? { note: STOPPED_NOTE } : repositoryJobs.whyWaits(job)), onGitHub: broker.onGitHub() });
     // Without a model, only the tasks in a repository do real work. The others write prepared sample content.
     const sampleMode = model?.mode === "simulated";
     return c.json({
@@ -276,6 +276,7 @@ export function createApiApp(deps: ApiDeps): Hono {
       repositories: broker.repositories(),
       agents: broker.agents(),
       maxParallel: config.maxParallel,
+      stopped: Boolean(db.getStop()),
     });
   });
 
@@ -523,7 +524,12 @@ export function createApiApp(deps: ApiDeps): Hono {
     }
   });
 
+  // Stops all agents and saves their work. Nothing starts until the user resumes.
+  app.post("/api/stop-all", (c) => c.json({ paused: scheduler.stopAll().map((j) => j.id) }));
+  app.post("/api/resume-all", (c) => c.json({ resumed: scheduler.resumeAll().map((j) => j.id) }));
+
   app.post("/api/night/start-selected", async (c) => {
+    if (db.getStop()) return c.json({ error: STOPPED_NOTE }, 409);
     const ids = z.array(z.string()).min(1).safeParse(await c.req.json());
     if (!ids.success) return c.json({ error: "Select tasks to start" }, 400);
     const started = scheduler.startNight(new Set(ids.data));
@@ -532,6 +538,7 @@ export function createApiApp(deps: ApiDeps): Hono {
   });
 
   app.post("/api/night/start", (c) => {
+    if (db.getStop()) return c.json({ error: STOPPED_NOTE }, 409);
     const started = scheduler.startNight();
     if (started.length === 0) return c.json({ error: "Add a task before you start the night" }, 409);
     return c.json({ started: started.map((j) => j.id) });
