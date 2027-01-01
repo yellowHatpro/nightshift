@@ -36,9 +36,10 @@ export interface NightshiftConfig {
   workerBaseline: string;
   webhookSecret: string;
   connectors: {
-    openrouterGatewayUrl: string;
+    aiGatewayUrl: string;
     openrouterApiKey: string;
-    openrouterDefaultModel: string;
+    /** The model for all work in the cloud. When empty, each capability uses its own model. */
+    aiModel: string;
     githubGatewayUrl: string;
     githubToken: string;
     searchGatewayUrl: string;
@@ -79,9 +80,10 @@ export function loadConfig(repoRootOverride?: string): NightshiftConfig {
     workerBaseline: process.env.NIGHTSHIFT_WORKER_BASELINE ?? "v0",
     webhookSecret: process.env.NIGHTSHIFT_WEBHOOK_SECRET ?? "",
     connectors: {
-      openrouterGatewayUrl: (process.env.OPENROUTER_GATEWAY_URL ?? "").replace(/\/$/, ""),
+      // The OPENROUTER names are the old names of these settings.
+      aiGatewayUrl: (process.env.AI_GATEWAY_URL || process.env.OPENROUTER_GATEWAY_URL || "").replace(/\/$/, ""),
       openrouterApiKey: process.env.OPENROUTER_API_KEY ?? "",
-      openrouterDefaultModel: process.env.OPENROUTER_DEFAULT_MODEL ?? "anthropic/claude-sonnet-4",
+      aiModel: process.env.AI_MODEL || process.env.OPENROUTER_DEFAULT_MODEL || "",
       githubGatewayUrl: (process.env.GITHUB_GATEWAY_URL ?? "").replace(/\/$/, ""),
       githubToken: process.env.GITHUB_TOKEN ?? "",
       searchGatewayUrl: (process.env.SEARCH_GATEWAY_URL ?? "").replace(/\/$/, ""),

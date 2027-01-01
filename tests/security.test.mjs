@@ -7,6 +7,7 @@ import { checkLink, isPublicAddress } from "../apps/ctrl/dist/link-check.js";
 import { PolicyAndBriefingService } from "../apps/ctrl/dist/policy.js";
 import { JobScheduler } from "../apps/ctrl/dist/scheduler.js";
 import { TaskVerifier } from "../apps/ctrl/dist/verifier.js";
+import { ConnectorGateway } from "../apps/ctrl/dist/connectors/index.js";
 
 const later = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -102,4 +103,32 @@ test("a broken link or a missing review does not pass", async () => {
   assert.equal((await verify(answer('{"score": 90, "verdict": "PASS"}'), true, review)).passed, true);
   assert.equal((await verify(answer("Looks good to me"), true, review)).passed, false);
   assert.equal((await verify({ ...live, chatCompletion: async () => { throw new Error("offline"); } }, true, review)).passed, false);
+});
+
+test("the AI connector works with a service that has a subscription", async (t) => {
+  const seen = [];
+  const original = globalThis.fetch;
+  t.after(() => (globalThis.fetch = original));
+  let usage = { prompt_tokens: 1000, completion_tokens: 1000, total_tokens: 2000 };
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url, headers: init.headers, model: JSON.parse(init.body).model });
+    return Response.json({ choices: [{ message: { content: "ok" } }], usage });
+  };
+  const ask = (cfg, options = {}) =>
+    new ConnectorGateway({ aiGatewayUrl: "", openrouterApiKey: "", aiModel: "", ...cfg }).chatCompletion([], { grants: [{ connector: "openrouter", allowedEndpoints: ["POST /chat/*"], blockedEndpoints: [] }], ...options });
+
+  const go = await ask({ aiGatewayUrl: "http://sprite.internal/v1/gateway/custom/abc", aiModel: "kimi-k3" }, { model: "anthropic/claude-sonnet-4", session: "job-1" });
+  // The model of the user comes first, and a subscription has no price for each answer.
+  assert.deepEqual([go.model, seen[0].model, go.estimatedCostUsd], ["kimi-k3", "kimi-k3", 0]);
+  assert.equal(seen[0].url, "http://sprite.internal/v1/gateway/custom/abc/chat/completions");
+  assert.equal(seen[0].headers["x-opencode-session"], "job-1");
+  assert.match(seen[0].headers["User-Agent"], /^nightshift/);
+  assert.equal(seen[0].headers.Authorization, undefined);
+
+  const router = { aiGatewayUrl: "http://sprite.internal/v1/gateway/openrouter/abc" };
+  const paid = await ask(router);
+  assert.deepEqual([paid.model, paid.estimatedCostUsd], ["anthropic/claude-sonnet-4", 0.018]);
+  assert.equal((await ask({ ...router, aiModel: "glm:free" })).estimatedCostUsd, 0);
+  usage = { ...usage, cost: 0.5 };
+  assert.equal((await ask(router)).estimatedCostUsd, 0.5);
 });

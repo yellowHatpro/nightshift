@@ -199,7 +199,9 @@ Copy `.env.example` to `.env` and add `OPENROUTER_API_KEY` (or live Fly.io Sprit
 
 ## Deploy to Fly.io Sprites
 
-1. In the Fly.io Dashboard (**Sprites → Connectors**), configure **OpenRouter**, **GitHub**, and optional **Custom Search** connectors restricted to Sprite name prefix `nightshift-ctrl`.
+1. In the Fly.io Dashboard (**Sprites → Connectors**), configure **GitHub**, an AI service, and optional **Custom Search** connectors restricted to Sprite name prefix `nightshift-ctrl`.
+   - The AI service does the tasks without a repository. Use **OpenRouter**, or **Custom API** for a different service with an OpenAI-compatible API.
+   - For OpenCode Go, the base URL is `https://opencode.ai/inference/go/v1`, and the header prefix is `Bearer`. Set `AI_GATEWAY_URL` and `AI_MODEL` (for example `kimi-k3`) in `.env.ctrl`.
 2. Create the two Sprites:
    ```bash
    sprite create nightshift-ctrl

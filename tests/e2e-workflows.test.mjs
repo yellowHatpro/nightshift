@@ -56,7 +56,7 @@ test("End-to-end Nightshift engine executes 3 distinct workflows, checkpoint rol
     const capabilities = new CapabilityRegistry(path.join(process.cwd(), "capabilities"));
     const connectors = new ConnectorGateway({
       ...cfg.connectors,
-      openrouterGatewayUrl: "",
+      aiGatewayUrl: "",
       openrouterApiKey: "",
       githubGatewayUrl: "",
       githubToken: "",

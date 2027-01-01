@@ -583,7 +583,7 @@ export class RepositoryJobs {
     }
   }
 
-  /** Uses the configured LLM Sprites Connector (e.g. OpenRouter) for an independent review of the diff and test output. */
+  /** Uses the configured LLM Sprites Connector (for example OpenRouter or OpenCode) for an independent review of the diff and test output. */
   private async reviewDiffWithConnector(job: Job, diff: string, testOutput: string): Promise<CriticReview | undefined> {
     if (!this.connectors || !diff.trim()) return undefined;
     const llmStatus = this.connectors.statusSummary().find((c) => c.connector === "openrouter");
@@ -617,7 +617,7 @@ export class RepositoryJobs {
       if (updated) {
         this.db.updateJob(job.id, { spentUsd: Number((updated.spentUsd + res.estimatedCostUsd).toFixed(5)) });
       }
-      this.log(job.id, undefined, "info", "connector.critic", `Independent diff review completed via OpenRouter (${res.mode}, score ${parsed.score ?? 85}/100).`);
+      this.log(job.id, undefined, "info", "connector.critic", `Independent diff review completed via the AI connector (${res.mode}, score ${parsed.score ?? 85}/100).`);
       return {
         model: res.model,
         score: Math.max(0, Math.min(100, Number(parsed.score ?? 85))),

@@ -69,6 +69,7 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
       NIGHTSHIFT_DATA_DIR: path.join(tmp, "data"),
       NIGHTSHIFT_WORKER_URL: `http://127.0.0.1:${workerPort}`,
       NIGHTSHIFT_WORKER_KEY: "mcp-test-key",
+      AI_GATEWAY_URL: "",
       OPENROUTER_GATEWAY_URL: "",
       OPENROUTER_API_KEY: "",
     },

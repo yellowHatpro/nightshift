@@ -16,7 +16,8 @@ NIGHTSHIFT_WEBHOOK_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 NIGHTSHIFT_PUBLIC_VIEW=false
 NIGHTSHIFT_DATA_DIR=/home/sprite/nightshift-data
 # Set your Fly Sprites Connectors Gateway URLs below:
-# OPENROUTER_GATEWAY_URL=http://sprite.internal/v1/gateway/openrouter/<connection-id>
+# AI_GATEWAY_URL=http://sprite.internal/v1/gateway/<provider>/<connection-id>
+# AI_MODEL=<model name>
 # GITHUB_GATEWAY_URL=http://sprite.internal/v1/gateway/github/<connection-id>
 # SEARCH_GATEWAY_URL=http://sprite.internal/v1/gateway/custom/<connection-id>
 EOF

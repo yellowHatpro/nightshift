@@ -12,9 +12,9 @@ import { TriageService } from "../apps/ctrl/dist/triage.js";
 function makeTriageHarness(connectedRepos = ["app"]) {
   const db = new NightshiftDB(":memory:");
   const connectors = new ConnectorGateway({
-    openrouterGatewayUrl: "",
+    aiGatewayUrl: "",
     openrouterApiKey: "",
-    openrouterDefaultModel: "anthropic/claude-sonnet-4",
+    aiModel: "anthropic/claude-sonnet-4",
     githubGatewayUrl: "",
     githubToken: "",
     searchGatewayUrl: "",

@@ -1,4 +1,5 @@
 import { isEndpointAllowed, type ConnectorGrant } from "@nightshift/core";
+import crypto from "node:crypto";
 import type { NightshiftConfig } from "../config.js";
 
 export interface ConnectorCallResult {
@@ -22,6 +23,8 @@ export interface LlmResult {
   tokensUsed: number;
 }
 
+const DEFAULT_MODEL = "anthropic/claude-sonnet-4";
+
 /**
  * Unified Sprites Connector Gateway client.
  * - Enforces Job-scoped allow/block endpoint policies BEFORE dispatching requests.
@@ -39,12 +42,12 @@ export class ConnectorGateway {
     return [
       {
         connector: "openrouter",
-        mode: this.cfg.openrouterGatewayUrl
+        mode: this.cfg.aiGatewayUrl
           ? "sprite_gateway"
           : this.cfg.openrouterApiKey
             ? "direct_token"
             : "simulated",
-        endpoint: this.cfg.openrouterGatewayUrl || "https://openrouter.ai/api/v1",
+        endpoint: this.cfg.aiGatewayUrl || "https://openrouter.ai/api/v1",
       },
       {
         connector: "github",
@@ -85,15 +88,15 @@ export class ConnectorGateway {
 
   async chatCompletion(
     messages: ChatMessage[],
-    options: { model?: string; temperature?: number; grants: ConnectorGrant[]; timeoutMs?: number },
+    options: { model?: string; temperature?: number; grants: ConnectorGrant[]; timeoutMs?: number; session?: string },
   ): Promise<LlmResult> {
     const policy = this.checkPolicy("openrouter", "POST", "/chat/completions", options.grants);
     if (!policy.allowed) {
-      throw new Error(`OpenRouter connector blocked: ${policy.reason}`);
+      throw new Error(`AI connector blocked: ${policy.reason}`);
     }
 
-    const model = options.model ?? this.cfg.openrouterDefaultModel;
-    const baseUrl = this.cfg.openrouterGatewayUrl || (this.cfg.openrouterApiKey ? "https://openrouter.ai/api/v1" : "");
+    const model = this.cfg.aiModel || options.model || DEFAULT_MODEL;
+    const baseUrl = this.cfg.aiGatewayUrl || (this.cfg.openrouterApiKey ? "https://openrouter.ai/api/v1" : "");
 
     if (!baseUrl) {
       return {
@@ -105,10 +108,13 @@ export class ConnectorGateway {
       };
     }
 
-    const mode = this.cfg.openrouterGatewayUrl ? "sprite_gateway" : "direct_token";
+    const mode = this.cfg.aiGatewayUrl ? "sprite_gateway" : "direct_token";
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
+      "User-Agent": "nightshift/0.1",
       "X-Title": "Nightshift Autonomous Execution Platform",
+      // OpenCode asks for one session ID for each conversation.
+      "x-opencode-session": options.session ?? crypto.randomUUID(),
     };
     if (mode === "direct_token") {
       headers.Authorization = `Bearer ${this.cfg.openrouterApiKey}`;
@@ -127,18 +133,20 @@ export class ConnectorGateway {
 
     if (!res.ok) {
       const errText = await res.text();
-      throw new Error(`OpenRouter error (${res.status}): ${errText.slice(0, 300)}`);
+      throw new Error(`The AI service gave an error (${res.status}): ${errText.slice(0, 300)}`);
     }
 
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cost?: number };
     };
     const content = data.choices?.[0]?.message?.content ?? "";
     const promptTokens = data.usage?.prompt_tokens ?? 500;
     const completionTokens = data.usage?.completion_tokens ?? 300;
-    // Conservative blended estimate ($3/M in, $15/M out)
-    const estimatedCostUsd = Number(((promptTokens * 3 + completionTokens * 15) / 1_000_000).toFixed(5));
+    // A subscription or a free model has no price for each answer. Otherwise, estimate $3/M in and $15/M out.
+    const isPaid = (mode === "direct_token" || baseUrl.includes("/gateway/openrouter/")) && !model.endsWith(":free");
+    const estimate = isPaid ? (promptTokens * 3 + completionTokens * 15) / 1_000_000 : 0;
+    const estimatedCostUsd = Number((data.usage?.cost ?? estimate).toFixed(5));
 
     return {
       content,

@@ -203,13 +203,16 @@ export class TaskExecutor {
     const maxTurns = 8;
     let finalSummary = `Completed ${task.title}`;
     const writtenPaths = new Set<string>();
+    let model = task.model ?? capability.defaultModel;
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
       const llm = await this.connectors.chatCompletion(messages, {
         model: task.model ?? capability.defaultModel,
         grants: job.allowedConnectors,
         timeoutMs: timeLeft(ctx.deadline, 90_000),
+        session: `${job.id}-${task.id}-${ctx.attempt}`,
       });
+      model = llm.model;
       totalCost += llm.estimatedCostUsd;
       messages.push({ role: "assistant", content: llm.content });
 
@@ -334,7 +337,7 @@ export class TaskExecutor {
     return {
       summary: finalSummary,
       costUsd: Number(totalCost.toFixed(5)),
-      runtimeUsed: `openrouter_loop (${task.model ?? capability.defaultModel})`,
+      runtimeUsed: `openrouter_loop (${model})`,
       artifacts,
       stagedActions,
       memoriesCreated,
