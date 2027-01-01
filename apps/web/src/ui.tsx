@@ -127,6 +127,9 @@ export const isFailed = (card: Pick<BoardCard, "column" | "status">) => card.col
 /** True when the user moved the task to Working and it waits for a free place. */
 export const startsNext = (card: Pick<BoardCard, "column" | "status">) => card.column === "working" && card.status === "QUEUED";
 
+/** True when an agent works on the task or it waits for a free place. A paused task stays in Working, but nothing works on it. */
+export const isWorking = (card: Pick<BoardCard, "column" | "paused">) => card.column === "working" && !card.paused;
+
 export const signOf = (card: Pick<BoardCard, "column" | "status"> & { paused?: boolean }) => (card.paused ? "more_time" : isFailed(card) ? "failed" : startsNext(card) ? "tonight" : card.column);
 
 function label(card: BoardCard): string {

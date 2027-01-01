@@ -44,6 +44,8 @@ interface Orders {
   off?: string[];
   pullRequests: Array<{ id: string; jobId: string; repository: string; title: string; body: string }>;
   nextPollMs?: number;
+  /** True while more work can come for this runner. */
+  busy?: boolean;
 }
 
 interface AgentUse {
@@ -59,6 +61,7 @@ interface RunResult extends Partial<Report> {
   timedOut?: boolean;
   waits?: boolean;
   error?: string;
+  log?: ActiveRun["log"];
   onWorker?: { archive: string } | { error: string };
   changes?: Changes;
   diff?: string;
@@ -73,6 +76,8 @@ interface ActiveRun {
   activity: string;
   /** What the agent did and said, for the live view. The next poll sends it. */
   log: Array<{ kind: "does" | "says"; text: string }>;
+  /** The lines in the poll that is open now. */
+  sending?: ActiveRun["log"];
   /** One record for each agent that worked in this run. The last one is the current agent. */
   usage: AgentUse[];
   stop: AbortController;
@@ -335,6 +340,8 @@ async function doPlan(setup: RunnerSetup, repo: OfferedRepository, request: RunR
   const deadline = Date.now() + request.timeLimitSec * 1000;
   const workspace = new Workspace(repo, `${request.jobId}-plan`);
   show(run, "Prepares a copy of the repository");
+  // An earlier run that ended suddenly can leave its old copy.
+  await workspace.discard();
   await workspace.open(request.startFrom);
   try {
     const done = await work(setup, workspace, request, run, () => Math.max(1000, deadline - Date.now()));
@@ -350,13 +357,14 @@ async function doReview(setup: RunnerSetup, repo: OfferedRepository, request: Ru
   const { diff } = await new Workspace(repo, request.jobId).changes();
   const workspace = new Workspace(repo, `${request.jobId}-review`);
   show(run, "Prepares a copy of the repository");
+  await workspace.discard();
   await workspace.open(request.startFrom);
   try {
     // The repository can contain a file or a link with these names.
     for (const name of [DIFF_FILE, REVIEW_FILE]) fs.rmSync(path.join(workspace.folder, name), { recursive: true, force: true });
     fs.writeFileSync(path.join(workspace.folder, DIFF_FILE), diff);
-    const { error, timedOut, waits, summary } = await work(setup, workspace, request, run, () => Math.max(1000, deadline - Date.now()));
-    return { error, timedOut, waits, summary, review: error || timedOut || waits ? undefined : readReview(workspace.folder) };
+    const { error, timedOut, waits } = await work(setup, workspace, request, run, () => Math.max(1000, deadline - Date.now()));
+    return { error, timedOut, waits, review: error || timedOut || waits ? undefined : readReview(workspace.folder) };
   } finally {
     await workspace.discard().catch((err: Error) => say(`Could not remove the copy: ${err.message}`));
   }
@@ -508,7 +516,10 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
       await Promise.all(earlier);
       say(`${request.mode === "review" ? "Reviews" : "Starts "} ${request.title}`);
       const result = await (request.mode === "plan" ? doPlan : request.mode === "review" ? doReview : doRun)(setup, repo, request, run).catch((err: Error): RunResult => ({ error: err.message }));
-      if (result.error) result.error = hideHome(result.error);
+      // Nightshift refuses a result with a text that is too long.
+      if (result.error) result.error = hideHome(result.error).slice(0, 4000);
+      if (result.summary) result.summary = result.summary.slice(0, 8000);
+      if (result.stoppedBefore) result.stoppedBefore = result.stoppedBefore.slice(0, 2000);
       result.usage = run.usage;
       if (run.stop.signal.aborted) {
         say(`Stopped ${request.title}`);
@@ -517,6 +528,9 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
       }
       const state = result.error ? "Failed " : result.waits ? "Waits  " : result.timedOut ? "No time" : result.test?.passed || result.review?.verdict === "PASS" ? "Passed " : "Ended  ";
       say(`${state} ${request.title}`);
+      // The last lines go with the result. A poll that is open now can have the others.
+      result.log = run.log.filter((line) => !run.sending?.includes(line)).slice(-40);
+      run.log = [];
       for (let i = 0; i < 20 && !run.stop.signal.aborted; i += 1) {
         try {
           return await send("POST", `/api/runner/runs/${request.id}/result`, result);
@@ -525,6 +539,8 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
           await wait(3000, run.stop.signal);
         }
       }
+      // Nightshift must not wait for this run without an end.
+      await send("POST", `/api/runner/runs/${request.id}/result`, { usage: run.usage, error: "The runner could not send the result. The work is saved on its branch." }).catch(() => undefined);
     })().finally(() => active.delete(request.id)) as Promise<void>;
   };
 
@@ -545,6 +561,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     let nextWaitMs = defaultIdleMs;
     try {
       const sent = new Map([...active.values()].map((run) => [run, run.log.slice(0, 40)]));
+      for (const [run, lines] of sent) run.sending = lines;
       const orders = await send<Orders>("POST", "/api/runner/poll", {
         runnerId,
         agents: agents.map((a) => a.agent.name),
@@ -572,7 +589,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
         nextWaitMs = orders.nextPollMs;
       }
       if (values["until-idle"]) {
-        if (active.size === 0 && orders.start.length === 0 && orders.pullRequests.length === 0) {
+        if (active.size === 0 && !orders.busy && orders.start.length === 0 && orders.pullRequests.length === 0) {
           idlePolls += 1;
           if (startedAny || idlePolls >= 2) {
             say("Shift complete and queue is idle. Exiting so Nightshift can sleep.");

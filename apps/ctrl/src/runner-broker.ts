@@ -12,8 +12,8 @@ interface Run {
   runnerId?: string;
   /** The agent that the user selected, or the agent that must continue its own work. */
   prefer?: string;
-  /** The agent that must not do this run, because it must not review its own change. */
-  avoid?: string;
+  /** The agents that must not do this run, because they must not review their own change. */
+  avoid?: string[];
   /** The agent that starts the run. The progress has the agent that works now. */
   agent?: string;
   progress?: Progress;
@@ -42,8 +42,10 @@ const newId = (kind: string) => `${kind}_${crypto.randomBytes(8).toString("hex")
 export class RunnerBroker {
   private readonly runners = new Map<string, Runner>();
   private readonly runs = new Map<string, Run>();
-  /** The jobs of the runs that the user stopped. Their usage still counts. */
-  private readonly stopped = new Map<string, string>();
+  /** The runs that stopped early. Their usage still counts. `pending` is true while the runner still saves the work. */
+  private readonly stopped = new Map<string, { jobId: string; runnerId?: string; pending: boolean }>();
+  /** Runs from before a restart of the control service. Their runner still works on them, and their result counts. */
+  private readonly earlier = new Map<string, { jobId: string; runnerId: string }>();
   private readonly orders = new Map<string, OpenOrder>();
   private readonly readyHandlers: Array<() => void> = [];
   private recoveredHandler?: (jobId: string, result: RunResult) => void;
@@ -56,7 +58,7 @@ export class RunnerBroker {
     private readonly limits: AgentLimits,
     private readonly lostAfterMs = 60_000,
     private readonly answerMs = 55_000,
-    private readonly db?: Pick<NightshiftDB, "events" | "saveActiveRun" | "takeActiveRun" | "deleteActiveRun" | "deleteActiveRunsForJob">,
+    private readonly db?: Pick<NightshiftDB, "events" | "getJob" | "updateJob" | "activeRunJob" | "saveActiveRun" | "takeActiveRun" | "deleteActiveRun" | "deleteActiveRunsForJob">,
     private readonly idlePollMs = 3_000,
     private readonly governor?: ResourceGovernor,
   ) {
@@ -123,19 +125,24 @@ export class RunnerBroker {
     return this.add(newId("run"), { request, prefer, onProgress });
   }
 
-  /** True when a different agent than `author` can review a change in this repository now. */
-  canReview(repository: string, author: string): boolean {
-    this.dropLostRunners();
-    return this.runnersFor(repository).some((r) => r.can.includes("review") && r.agents.some((a) => a !== author && this.limits.isOn(a) && !this.pausedState(a)));
+  /** True while a runner completes a run of this job that started before a restart. */
+  finishesEarlierRun(jobId: string): boolean {
+    return [...this.earlier.values()].some((r) => r.jobId === jobId);
   }
 
-  /** Lets a different agent than `author` read a change. Fails soon when no agent is free for it. */
-  review(request: Omit<RunRequest, "id" | "agents" | "mode">, author: string, onProgress: Run["onProgress"]): Promise<RunResult> {
+  /** True when an agent that is not in `authors` can review a change in this repository now. */
+  canReview(repository: string, authors: string[]): boolean {
+    this.dropLostRunners();
+    return this.runnersFor(repository).some((r) => r.can.includes("review") && r.agents.some((a) => !authors.includes(a) && this.limits.isOn(a) && !this.pausedState(a)));
+  }
+
+  /** Lets an agent that is not in `authors` read a change. Fails soon when no agent is free for it. */
+  review(request: Omit<RunRequest, "id" | "agents" | "mode">, authors: string[], onProgress: Run["onProgress"]): Promise<RunResult> {
     const id = newId("run");
     const timer = setTimeout(() => {
       if (this.runs.get(id) && !this.runs.get(id)!.runnerId) this.fail(id, "No other agent was free");
     }, REVIEW_START_MS);
-    return this.add(id, { request: { ...request, mode: "review" }, avoid: author, onProgress }).finally(() => clearTimeout(timer));
+    return this.add(id, { request: { ...request, mode: "review" }, avoid: authors, onProgress }).finally(() => clearTimeout(timer));
   }
 
   private add(id: string, run: Pick<Run, "prefer" | "avoid" | "onProgress"> & { request: Omit<RunRequest, "id" | "agents"> }): Promise<RunResult> {
@@ -154,12 +161,18 @@ export class RunnerBroker {
   stop(jobId: string): void {
     for (const [id, run] of this.runs) {
       if (run.request.jobId !== jobId) continue;
-      this.stopped.set(id, jobId);
-      // The late answer of a stopped run must not count as a result to recover.
-      this.db?.deleteActiveRun(id);
       this.fail(id, "The run was stopped");
     }
+    for (const [id, run] of this.earlier) if (run.jobId === jobId) this.forget(id, run.jobId, run.runnerId);
+    this.db?.deleteActiveRunsForJob(jobId);
     for (const id of [...this.stopped.keys()].slice(0, -100)) this.stopped.delete(id);
+  }
+
+  /** The late answer of this run must not count as a result. Only its usage counts. */
+  private forget(id: string, jobId: string, runnerId?: string): void {
+    this.stopped.set(id, { jobId, runnerId, pending: runnerId !== undefined });
+    this.earlier.delete(id);
+    this.db?.deleteActiveRun(id);
   }
 
   poll({ runnerId, agents, repositories, onGitHub, can = [], runs }: RunnerPoll): RunnerOrders {
@@ -170,8 +183,21 @@ export class RunnerBroker {
       if (run?.runnerId === runnerId) {
         run.progress = progress;
         run.onProgress(progress);
-      } else stop.push(progress.id);
+        continue;
+      }
+      const jobId = this.db?.activeRunJob(progress.id);
+      if (jobId && !this.hasRun(jobId)) {
+        // An agent works on it, so it is not a task that waits for the night.
+        if (!this.earlier.has(progress.id)) this.db!.updateJob(jobId, { place: { column: "working", order: 0, held: true } });
+        this.earlier.set(progress.id, { jobId, runnerId });
+        continue;
+      }
+      if (jobId) this.forget(progress.id, jobId, runnerId);
+      stop.push(progress.id);
     }
+    // A run that is not in the list any more left its copy of the repository.
+    const listed = new Set(runs.map((r) => r.id));
+    for (const [id, run] of this.stopped) if (run.runnerId === runnerId && !listed.has(id)) run.pending = false;
     this.checkReady();
 
     const paused = agents.flatMap((agent) => {
@@ -183,16 +209,21 @@ export class RunnerBroker {
     const start: RunRequest[] = [];
     for (const run of this.runs.values()) {
       if (run.runnerId || !repositories.includes(run.request.repository)) continue;
+      // The run before this one must save its work and report its cost first.
+      if ([...this.stopped.values()].some((s) => s.pending && s.jobId === run.request.jobId && this.runners.has(s.runnerId!))) continue;
       if (needsGoals(run.request) && !knowsGoals({ can })) continue;
       if (run.request.mode === "review" && !can.includes("review")) continue;
-      const order = this.agentOrder(agents, run.prefer).filter((agent) => agent !== run.avoid);
+      const order = this.agentOrder(agents, run.prefer).filter((agent) => !run.avoid?.includes(agent));
       const first = order.find((agent) => !this.pausedState(agent) && this.reserve(run.request.jobId, agent));
       if (!first) continue;
       run.agent = first;
       run.request.agents = [first, ...order.filter((agent) => agent !== first)];
       run.runnerId = runnerId;
       // After a restart, the result of a review alone has no use.
-      if (run.request.mode !== "review") this.db?.saveActiveRun(run.request.id, run.request.jobId, runnerId);
+      if (run.request.mode !== "review") {
+        this.db?.deleteActiveRunsForJob(run.request.jobId);
+        this.db?.saveActiveRun(run.request.id, run.request.jobId, runnerId);
+      }
       start.push(run.request);
     }
     const pullRequests: PullRequestOrder[] = [];
@@ -210,18 +241,39 @@ export class RunnerBroker {
     const run = this.runs.get(id);
     const persistedJobId = !run ? this.db?.takeActiveRun(id) : null;
     if (run) this.db?.deleteActiveRun(id);
-    const jobId = run?.request.jobId ?? this.stopped.get(id) ?? persistedJobId;
+    const stoppedJobId = this.stopped.get(id)?.jobId;
+    const jobId = run?.request.jobId ?? stoppedJobId ?? persistedJobId;
     if (!jobId) return false;
     this.governor?.releaseForJob(jobId, "RECONCILED");
     this.limits.record(id, jobId, result.usage);
     this.stopped.delete(id);
     this.runs.delete(id);
+    this.earlier.delete(id);
     if (run) {
+      if (result.log?.length) run.onProgress({ id, step: "change", activity: "", tokens: 0, ...run.progress, log: result.log });
       run.resolve(result);
-    } else if (persistedJobId && this.recoveredHandler) {
-      this.recoveredHandler(persistedJobId, result);
+    } else if (stoppedJobId) {
+      this.countCost(stoppedJobId, result);
+    } else if (persistedJobId) {
+      if (!this.hasRun(persistedJobId)) this.recoveredHandler?.(persistedJobId, result);
+      this.agentsChanged();
     }
     return true;
+  }
+
+  private hasRun(jobId: string): boolean {
+    return [...this.runs.values()].some((r) => r.request.jobId === jobId);
+  }
+
+  /** The cost of a stopped run is a part of the budget of its job. The next run can wait already. */
+  private countCost(jobId: string, result: RunResult): void {
+    const cost = result.usage.reduce((sum, u) => sum + u.costUsd, 0);
+    const job = this.db?.getJob(jobId);
+    if (!job || cost <= 0) return;
+    this.db!.updateJob(jobId, { spentUsd: Number((job.spentUsd + cost).toFixed(5)) });
+    for (const run of this.runs.values()) {
+      if (run.request.jobId === jobId && !run.runnerId) run.request.budgetUsd = Math.max(0.01, run.request.budgetUsd - cost);
+    }
   }
 
   /** Asks a runner to push the branch of a job and to open a draft pull request. A second call for the same job gets the same answer. */
@@ -313,7 +365,10 @@ export class RunnerBroker {
 
   private fail(id: string, message: string): void {
     const run = this.runs.get(id);
-    if (run) this.governor?.releaseForJob(run.request.jobId, "RELEASED");
+    if (run) {
+      this.governor?.releaseForJob(run.request.jobId, "RELEASED");
+      if (run.runnerId) this.forget(id, run.request.jobId, run.runnerId);
+    }
     this.runs.delete(id);
     run?.reject(new Error(message));
   }
@@ -322,6 +377,12 @@ export class RunnerBroker {
     const now = Date.now();
     for (const [id, runner] of this.runners) {
       if (now - runner.seenAt > this.lostAfterMs) this.runners.delete(id);
+    }
+    for (const [id, run] of this.earlier) {
+      if (this.runners.has(run.runnerId)) continue;
+      this.forget(id, run.jobId, run.runnerId);
+      // The job can start again on a different runner.
+      this.ready = "";
     }
     for (const [id, run] of this.runs) {
       if (run.runnerId ? !this.runners.has(run.runnerId) : this.runnersFor(run.request.repository).length === 0) {

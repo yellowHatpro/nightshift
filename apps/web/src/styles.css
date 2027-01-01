@@ -671,6 +671,7 @@ form.divided { justify-items: stretch; }
   .overview-head h2 { font-size: 18px; }
   .stats { grid-template-columns: repeat(4, 190px); gap: 8px; padding: 6px 12px 12px; overflow-x: auto; scrollbar-width: none; }
   .pane-head { padding: 0 12px; }
+  .pane-about { display: none; }
   .board { padding: 0 12px 12px; }
   .scroll { margin: 0 12px 12px; }
   .agents, .projects-page { padding: 12px; }
@@ -711,6 +712,24 @@ form.divided { justify-items: stretch; }
 .briefing article { display: grid; gap: 7px; padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .brief-title { justify-self: start; text-align: left; font-weight: 600; }
 .brief-title:hover { text-decoration: underline; }
+.report-line { margin-bottom: -8px; font-size: 20px; letter-spacing: -0.01em; text-wrap: balance; }
+.report-line strong { font-weight: 500; }
+.report-line span { color: var(--text-2); }
+.report-agents { display: grid; grid-template-columns: 18px max-content minmax(40px, 1fr) max-content; gap: 8px; }
+.report-agents li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.report-agents small, .moments time { font-variant-numeric: tabular-nums; }
+.report-bar { height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; }
+.report-bar i { display: block; min-width: 3px; height: 100%; border-radius: 3px; background: var(--accent); }
+.moments { display: grid; padding-top: 12px; border-top: 1px solid var(--line); }
+.moments li { position: relative; display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 26px; padding: 5px 0; color: var(--text-2); overflow-wrap: anywhere; user-select: text; }
+.moments li::before { content: ""; position: absolute; top: 12px; left: 67px; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.moments li:not(:last-child)::after { content: ""; position: absolute; top: 22px; bottom: -9px; left: 70px; width: 1px; background: var(--line-2); }
+.moments .moment-good::before { background: var(--green); }
+.moments .moment-warn::before { background: var(--orange); }
+.moments .brief-title { display: inline; margin-right: 4px; color: var(--text); }
+.report-more { justify-self: start; }
+.rules-form { display: grid; gap: 10px; }
+.rules-form .button { justify-self: start; }
 .briefing summary { cursor: pointer; color: var(--text-2); }
 .briefing pre { padding: 10px; background: var(--raised); }
 

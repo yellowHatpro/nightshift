@@ -33,7 +33,7 @@ export interface BoardCard {
   /** The goal that this task is a part of, and its progress. */
   goal?: { id: string; title: string; done: number; total: number };
   /** The parts of this goal. Empty until the user approves the plan. */
-  parts?: Array<{ id: string; title: string; column: BoardColumn; status: Job["status"] }>;
+  parts?: Array<{ id: string; title: string; column: BoardColumn; status: Job["status"]; paused: boolean }>;
   changes?: ChangeSet;
   steps: {
     done: number;
@@ -55,6 +55,8 @@ export interface BoardCard {
   /** When a waiting task can start again, because an agent is at its limit until then. */
   waitsUntil?: string;
   pullRequest?: PullRequest;
+  /** True when the tests passed but a review found a problem, so the user can accept the change as it is. */
+  canAccept: boolean;
   /** True when a runner can open a draft pull request for this task now. */
   canOpenPr: boolean;
   choices: Choice[];
@@ -91,6 +93,9 @@ export function reviewOf(db: NightshiftDB, jobId: string): CriticReview | undefi
   const last = new Map(db.listVerificationsForJob(jobId).map((v) => [v.taskId, v]));
   return [...last.values()].filter((v) => v.criticReview && ended.has(v.taskId)).at(-1)?.criticReview;
 }
+
+export const isTestedWithProblem = (db: NightshiftDB, job: Job): boolean =>
+  job.status === "NEEDS_ATTENTION" && Boolean(job.repository) && reviewOf(db, job.id)?.verdict === "REVISE";
 
 /** Only for work that passed its tests, and only when the user reviewed all choices. A part goes out with its goal. */
 export const canOpenPr = (job: Job, onGitHub: string[]): boolean =>
@@ -158,7 +163,9 @@ export function buildBoard(
     // Count the last verification of each step only. An earlier failed attempt was replaced.
     const lastByTask = new Map(db.listVerificationsForJob(job.id).map((v) => [v.taskId, v]));
     const review = reviewOf(db, job.id);
-    const checks = [...lastByTask.values()].flatMap((v) => v.deterministicChecks);
+    // A step that runs again makes its earlier result old.
+    const ended = new Set(tasks.filter((t) => t.status === "SUCCEEDED" || t.status === "FAILED").map((t) => t.id));
+    const checks = [...lastByTask.values()].filter((v) => ended.has(v.taskId)).flatMap((v) => v.deterministicChecks);
 
     cards.push({
       id: job.id,
@@ -179,7 +186,7 @@ export function buildBoard(
         job.goal &&
         db.listParts(job.id).flatMap((part) => {
           const shown = boardColumn(part, db.listStagedActions(part.id));
-          return shown ? [{ id: part.id, title: part.title, column: shown, status: part.status }] : [];
+          return shown ? [{ id: part.id, title: part.title, column: shown, status: part.status, paused: Boolean(part.place?.paused) }] : [];
         }),
       changes: job.changes,
       steps: {
@@ -204,6 +211,7 @@ export function buildBoard(
       note: noteFor(job, open, waits?.note, tasks.find((t) => t.status === "FAILED")?.error),
       waitsUntil: waits?.until,
       pullRequest: job.pullRequest,
+      canAccept: isTestedWithProblem(db, job),
       canOpenPr: canOpenPr(job, runners.onGitHub),
       choices: job.choices,
       actions: open.map((a) => ({

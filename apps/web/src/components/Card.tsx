@@ -135,7 +135,7 @@ export function CardActions({ card, onCard = false }: { card: BoardCard; onCard?
   // A choice comes first. The other decisions can depend on it.
   const action = choice ? undefined : card.actions[0];
   const goesTo = action && destination(action.target, onCard ? card.repository : undefined);
-  const needsHumanReview = card.status === "COMPLETED" && !card.goal && !choice && !action && card.acceptance !== "ACCEPTED";
+  const needsHumanReview = card.canAccept || (card.status === "COMPLETED" && !card.goal && !choice && !action && card.acceptance !== "ACCEPTED");
 
   const { pullRequest } = card;
   // These files run on GitHub when the branch arrives there.

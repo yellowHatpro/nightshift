@@ -2,7 +2,7 @@ import { Markdown } from "./Markdown";
 import { FileText, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { api, type Artifact, type BoardCard, type MemoryRecord } from "../api";
-import { duration, SourceMark, Status, useAction, workedMs } from "../ui";
+import { duration, isWorking, SourceMark, Status, useAction, workedMs } from "../ui";
 
 export function ListView({ cards, now, onOpen }: { cards: BoardCard[]; now: number; onOpen: (id: string) => void }) {
   return (
@@ -75,7 +75,7 @@ export function Timeline({ cards, now, onOpen }: { cards: BoardCard[]; now: numb
     left: `${((a - begin) / span) * 100}%`,
     width: `max(4px, ${((b - a) / span) * 100}%)`,
   });
-  const live = lanes.some((c) => c.column === "working");
+  const live = lanes.some(isWorking);
 
   return (
     <div className="scroll">

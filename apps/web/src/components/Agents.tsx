@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp } from "lucide-react";
+import { Rules } from "./Rules";
 import { RunnerSetup } from "./RunnerSetup";
 import { useEffect, useState, type FormEvent } from "react";
 import { Slider, StopSlider, Switch } from "./Controls";
@@ -161,7 +162,7 @@ function NightLimits({ gov, onSaved }: { gov: GovernanceSummary; onSaved: () => 
 }
 
 /** The agents on the user's computer, their reserves, what they used, and how much the user lets them use. */
-export function Agents({ agents }: { agents?: AgentState[] }) {
+export function Agents({ agents, project }: { agents?: AgentState[]; project?: { key: string; label: string } }) {
   const [gov, setGov] = useState<GovernanceSummary>();
   const reloadGov = () => {
     api.governance().then(setGov, () => undefined);
@@ -186,6 +187,7 @@ export function Agents({ agents }: { agents?: AgentState[] }) {
         <RunnerSetup />
         {!agents.length && <small className="muted">No runner is connected.</small>}
       </section>
+      <Rules project={project} />
       {gov && <NightLimits gov={gov} onSaved={reloadGov} />}
 
       {agents.length > 1 && (

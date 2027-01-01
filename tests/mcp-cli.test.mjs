@@ -194,6 +194,15 @@ test("MCP server and CLI delegate jobs, read Kanban board, and fetch Morning Bri
     assert.match((await review({ decision: "approve", removeParts: ["z"] })).error, /no part z/);
     assert.equal((await review({ decision: "approve", removeParts: ["c"] })).parts.length, 2);
     assert.equal((await review({ decision: "show" })).approved, true);
+
+    // 6. Rules, the report, and the controls of a task
+    assert.equal((await tool("nightshift_rules", {})).rules, "");
+    await tool("nightshift_rules", { rules: "- Use pnpm" });
+    assert.equal((await tool("nightshift_rules", {})).rules, "- Use pnpm");
+    assert.match((await tool("nightshift_morning_briefing", {})).report, /^# Nightshift report/);
+    const { stdout: report } = await execFileAsync("node", ["apps/cli/dist/index.js", "report"], { env: { ...process.env, NIGHTSHIFT_URL: ctrlUrl } });
+    assert.match(report, /Fix the retry bug/);
+    assert.match((await tool("nightshift_control_job", { jobId: before.cards[0].id, action: "pause" })).error, /No agent works/);
   } finally {
     mcp.kill("SIGTERM");
     ctrl.kill("SIGTERM");

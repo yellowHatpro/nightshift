@@ -213,6 +213,20 @@ test("the API needs the password on a Sprite and refuses other websites", async 
   assert.equal((await call(shared, "/api/board")).status, 200);
   assert.equal((await call(shared, "/api/night/start", "POST")).status, 401);
 
+  // A viewer without the password does not get the words of the user.
+  db.updateJob(job.id, { context: "A private message" });
+  db.saveRules("", "- A private rule");
+  const read = async (path, headers) => (await call(shared, path, "GET", headers)).json();
+  assert.equal((await read("/api/jobs")).jobs.find((j) => j.id === job.id).context, undefined);
+  assert.equal((await read("/api/jobs", auth)).jobs.find((j) => j.id === job.id).context, "A private message");
+  assert.deepEqual(await read("/api/rules"), { rules: "", hidden: true });
+  assert.equal((await read("/api/rules", auth)).rules, "- A private rule");
+  // An open page cannot test many passwords. One old password in the browser does not block the user.
+  for (let i = 0; i < 20; i += 1) await read("/api/rules", wrong);
+  assert.equal((await read("/api/rules", auth)).hidden, false);
+  for (let i = 0; i < 12; i += 1) await read("/api/rules", { authorization: `Bearer guess-number-${i}` });
+  assert.equal((await read("/api/rules", auth)).hidden, true);
+
   const local = make({ publicDemo: true, publicView: true });
   assert.equal((await call(local, "/api/night/start", "POST", { origin: "https://example.com" })).status, 403);
   assert.equal((await call(local, "/api/board", "GET", { host: "example.com" })).status, 403);

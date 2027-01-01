@@ -56,7 +56,7 @@ export interface BoardCard {
   /** The goal that this task is a part of, and its progress. */
   goal?: { id: string; title: string; done: number; total: number };
   /** The parts of this goal. Empty until the user approves the plan. */
-  parts?: Array<{ id: string; title: string; column: BoardColumn; status: Job["status"] }>;
+  parts?: Array<{ id: string; title: string; column: BoardColumn; status: Job["status"]; paused: boolean }>;
   changes?: ChangeSet;
   /** The task writes prepared content, because no model is connected. */
   sample: boolean;
@@ -80,6 +80,7 @@ export interface BoardCard {
   waitsUntil?: string;
   pullRequest?: PullRequest;
   canOpenPr: boolean;
+  canAccept: boolean;
   choices: Choice[];
   actions: Array<{ id: string; title: string; description: string; easyToUndo: boolean; target: string }>;
   simulatedAction: boolean;
@@ -264,11 +265,31 @@ export interface NewTask {
   goal?: boolean;
 }
 
+export interface NightReport {
+  from?: string;
+  to?: string;
+  tested: number;
+  needsYou: number;
+  running: number;
+  files: number;
+  added: number;
+  removed: number;
+  handovers: number;
+  reviewed: number;
+  sentBack: number;
+  agents: Array<{ name: string; tokens: number; tasks: number }>;
+  moments: Array<{ at: string; jobId: string; title: string; tone: "start" | "good" | "warn" | "info"; text: string }>;
+  markdown: string;
+}
+
 export const api = {
   briefing: () => request<{
     pendingActions: Array<StagedAction & { jobTitle: string; reversibleLabel: boolean }>;
     completedBriefs: Array<{ job: Job }>;
   }>("GET", "/api/briefing"),
+  report: () => request<NightReport>("GET", "/api/report"),
+  rules: (project: string) => request<{ rules: string; hidden: boolean }>("GET", `/api/rules?project=${encodeURIComponent(project)}`),
+  saveRules: (project: string, rules: string) => request<{ rules: string }>("PUT", "/api/rules", { project, rules }),
   approveLabels: (ids: string[]) => request<{ results: Array<{ id: string; status: string }> }>(
     "POST", "/api/briefing/approve-labels", { ids },
   ),

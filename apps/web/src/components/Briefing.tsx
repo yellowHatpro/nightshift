@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type BoardCard } from "../api";
 import { useAction } from "../ui";
 import { CardActions } from "./Card";
+import { Report } from "./Report";
 
 interface Props {
   version: number;
@@ -51,6 +52,7 @@ export function Briefing({ version, cards, onOpen }: Props) {
 
   return (
     <div className="agents briefing">
+      <Report version={version} onOpen={onOpen} />
       <section className="agent">
         <header>
           <h2>Pending approvals · {brief.pendingActions.length}</h2>

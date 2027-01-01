@@ -31,6 +31,7 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { installScript } from "./install-script.js";
 import { AgentLimits } from "./agent-limits.js";
+import { buildReport } from "./report.js";
 import { buildBoard, canOpenPr, reviewOf } from "./board.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftConfig } from "./config.js";
@@ -150,7 +151,10 @@ export function createApiApp(deps: ApiDeps): Hono {
     (isRunningOnSprite() && c.req.header("fly-client-ip")) ||
     (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress ||
     "unknown";
-  const wrong = new Map<string, number[]>();
+  /** The wrong passwords of each client in the last minute. */
+  const wrong = new Map<string, Array<{ at: number; token: string }>>();
+  /** The requests that came with the correct password. */
+  const users = new WeakSet<Request>();
 
   app.use("*", secureHeaders({
     contentSecurityPolicy: {
@@ -187,28 +191,35 @@ export function createApiApp(deps: ApiDeps): Hono {
       return c.json({ error: "Open this address with 127.0.0.1 or localhost" }, 403);
     }
 
-    if (open && c.req.path !== "/api/auth/check") return next();
-
     const token = (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
     const client = getClient(c);
-    const recent = (wrong.get(client) ?? []).filter((at) => at > Date.now() - 60_000);
-    if (token && recent.length >= MAX_WRONG) return c.json({ error: "Too many wrong passwords. Wait one minute." }, 429);
+    const recent = (wrong.get(client) ?? []).filter(({ at }) => at > Date.now() - 60_000);
+    const isOpen = open && c.req.path !== "/api/auth/check";
+    if (token && recent.length >= MAX_WRONG) return isOpen ? next() : c.json({ error: "Too many wrong passwords. Wait one minute." }, 429);
     if (sameSecret(token, config.password)) {
       wrong.delete(client);
+      users.add(c.req.raw);
       return next();
     }
-    if (token) {
+    const hash = crypto.createHash("sha256").update(token).digest("hex");
+    // A page with an old password sends it with each read. That is one guess, not many.
+    if (token && !(isOpen && recent.some((w) => w.token === hash))) {
       if (wrong.size > 1000) wrong.clear();
-      wrong.set(client, [...recent, Date.now()]);
+      wrong.set(client, [...recent, { at: Date.now(), token: hash }]);
     }
+    if (isOpen) return next();
     return c.json({ error: "Enter the Nightshift password to continue" }, 401);
   });
 
+  /** False for a viewer who did not enter the password. */
+  const isUser = (c: Context): boolean => config.publicDemo || users.has(c.req.raw);
+
+  /** The context of a job has the messages of the user. */
+  const jobFor = (c: Context, job: Job): Job => (isUser(c) ? job : { ...job, context: undefined });
+
   /** The words of an agent can contain code, so a viewer without the password does not get them. */
-  const eventsFor = (c: Context, events: JobEvent[]): JobEvent[] => {
-    const token = (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-    return config.publicDemo || sameSecret(token, config.password) ? events : events.filter((e) => e.type !== "agent.says" && e.type !== "user.message");
-  };
+  const eventsFor = (c: Context, events: JobEvent[]): JobEvent[] =>
+    isUser(c) ? events : events.filter((e) => e.type !== "agent.says" && e.type !== "user.message");
 
   app.onError((err, c) => {
     if (err instanceof SyntaxError) return c.json({ error: "The request is not valid JSON" }, 400);
@@ -240,7 +251,13 @@ export function createApiApp(deps: ApiDeps): Hono {
 
   app.get("/api/capabilities", (c) => c.json({ capabilities: capabilities.list() }));
 
-  app.get("/api/briefing", (c) => c.json(policy.buildMorningBriefing()));
+  app.get("/api/briefing", (c) => {
+    const briefing = policy.buildMorningBriefing();
+    const hide = <T extends { job: Job }>(items: T[]) => items.map((item) => ({ ...item, job: jobFor(c, item.job) }));
+    return c.json({ ...briefing, completedBriefs: hide(briefing.completedBriefs), attentionItems: hide(briefing.attentionItems) });
+  });
+
+  app.get("/api/report", (c) => c.json(buildReport(db)));
 
   app.post("/api/briefing/approve-labels", async (c) => {
     const parsed = z.object({ ids: z.array(z.string().min(1)).min(1) }).safeParse(await c.req.json());
@@ -287,7 +304,9 @@ export function createApiApp(deps: ApiDeps): Hono {
   app.post("/api/runner/poll", async (c) => {
     const poll = RunnerPollSchema.safeParse(await c.req.json());
     if (!poll.success) return c.json({ error: "Invalid runner message", details: poll.error.flatten() }, 400);
-    return c.json(broker.poll(poll.data));
+    const orders = broker.poll(poll.data);
+    const busy = db.listJobsByStatus(["PLANNING", "RUNNING", "VERIFYING"]).some((j) => j.repository && poll.data.repositories.includes(j.repository.name));
+    return c.json({ ...orders, busy });
   });
 
   app.post("/api/runner/runs/:id/result", async (c) => {
@@ -656,8 +675,7 @@ export function createApiApp(deps: ApiDeps): Hono {
   });
 
   app.get("/api/jobs", (c) => {
-    const jobs = db.listJobs(50);
-    return c.json({ jobs });
+    return c.json({ jobs: db.listJobs(50).map((job) => jobFor(c, job)) });
   });
 
   app.get("/api/jobs/:id", (c) => {
@@ -665,7 +683,7 @@ export function createApiApp(deps: ApiDeps): Hono {
     const job = db.getJob(id);
     if (!job) return c.json({ error: "Job not found" }, 404);
     return c.json({
-      job,
+      job: jobFor(c, job),
       usage: db.listAgentUseForJob(id),
       tasks: db.listTasksForJob(id),
       artifacts: db.listArtifactsForJob(id),
@@ -773,6 +791,18 @@ export function createApiApp(deps: ApiDeps): Hono {
         .flatMap((job) => db.listArtifactsForJob(job.id).map((a) => ({ ...a, jobTitle: job.title }))),
     }),
   );
+
+  app.get("/api/rules", (c) => {
+    const visible = isUser(c);
+    return c.json({ rules: visible ? db.getRules(c.req.query("project") ?? "") : "", hidden: !visible });
+  });
+
+  app.put("/api/rules", async (c) => {
+    const parsed = z.object({ project: z.string().trim().max(200).default(""), rules: z.string().trim().max(4000) }).safeParse(await c.req.json());
+    if (!parsed.success) return c.json({ error: "Write at most 4000 characters" }, 400);
+    db.saveRules(parsed.data.project, parsed.data.rules);
+    return c.json({ rules: parsed.data.rules, hidden: false });
+  });
 
   app.get("/api/memories", (c) => {
     const q = c.req.query("q") ?? "";

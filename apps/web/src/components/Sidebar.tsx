@@ -1,7 +1,7 @@
 import { Sunrise, BookText, Bot, ChevronDown, FileText, FolderGit2, PanelLeft, Play, Plus, Search, Settings2, SquareKanban } from "lucide-react";
 import { useState, type CSSProperties } from "react";
 import { api, type Board, type BoardCard, type BoardColumn, type Health } from "../api";
-import { cardsIn, COLUMNS, Count, duration, MOD, Sign, signOf, SourceMark, startsNext, tokens, useAction, workedMs } from "../ui";
+import { cardsIn, COLUMNS, Count, duration, isWorking, MOD, Sign, signOf, SourceMark, startsNext, tokens, useAction, workedMs } from "../ui";
 import { ProjectSwitcher, type ProjectItem } from "./ProjectSwitcher";
 
 export type Page = "tasks" | "briefing" | "projects" | "agents" | "files" | "memory";
@@ -109,7 +109,7 @@ export function Sidebar(props: SidebarProps) {
 
 /** The number of tasks that a page shows as active: work in progress, or work for the user. */
 export function toDo(page: Page, cards: BoardCard[]): number {
-  if (page === "tasks") return cards.filter((c) => c.column === "working").length;
+  if (page === "tasks") return cards.filter(isWorking).length;
   if (page !== "briefing") return 0;
   return cards.filter((c) => c.actions.length > 0 || (c.status === "COMPLETED" && !c.goal && c.acceptance === "PENDING_REVIEW")).length;
 }
@@ -173,7 +173,7 @@ function Group({ column, groupCards, now, openId, onOpen }: SidebarProps & { col
             <button key={c.id} type="button" className="item" title={c.title} aria-current={openId === c.id ? "page" : undefined} onClick={() => onOpen(c.id)}>
               <SourceMark name={c.source} />
               <span className="item-text">
-                {c.title} {c.column === "working" && c.steps.current && <small>{c.steps.current}</small>}
+                {c.title} {isWorking(c) && c.steps.current && <small>{c.steps.current}</small>}
               </span>
               {c.startedAt && c.column !== "tonight" && !startsNext(c) && <time>{duration(workedMs(c, now))}</time>}
               <Sign state={signOf(c)} />

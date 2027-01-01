@@ -97,7 +97,7 @@ To select a model, add it after `=`, for example `--agent pi=openrouter/<model>`
 
 - It works in its own copy, so it cannot change the result.
 - If it finds a real problem, the first agent repairs it one time. Then the tests and the review run again.
-- A problem that stays puts the task in **Needs attention**.
+- A problem that stays puts the task in **Needs attention**. Continue the work, or accept the change as it is.
 - Without a free second agent, the task ends as before, and the step says "Not reviewed".
 - A review uses more tokens. You can turn it off on the **Agents** page.
 
@@ -106,6 +106,16 @@ To select a model, add it after `=`, for example `--agent pi=openrouter/<model>`
 - **Pause** stops the agent and saves its work. **Resume** continues.
 - Write a message to correct the agent. It saves its work, then continues with your message.
 - In a terminal, use `nightshift pause`, `nightshift resume`, or `nightshift tell <job-id> "<text>"`.
+
+**Rules:** Write your rules on the **Agents** page, one in each line. Each agent gets them with each task.
+
+- Rules can be for all projects or for one project.
+- You can also tell a connected agent: "Add a Nightshift rule: use pnpm."
+
+**Night report:** The **Briefing** page shows what each agent did, when it stopped, and what a review found.
+
+- **Copy report** gives a short Markdown text for a chat or an issue.
+- In a terminal, use `nightshift report`.
 
 **Allowance:** The **Agents** page shows the tokens that each agent used in the last 5 hours and 7 days. Set an allowance there to keep a part of your plan for the day. The numbers come from the agents, and they include only work for Nightshift.
 

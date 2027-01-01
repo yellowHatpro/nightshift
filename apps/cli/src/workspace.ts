@@ -154,9 +154,12 @@ export class Workspace {
 
   /** Removes the copy and its branch, so nothing of the run stays. Only for a run that must not change code. */
   async discard(): Promise<void> {
-    await this.close();
-    await this.inRepo("branch", "-D", this.branch);
-    await this.inRepo("update-ref", "-d", this.base);
+    // A part can be missing, because an earlier run stopped in the middle.
+    await this.close().catch(() => undefined);
+    await this.inRepo("worktree", "prune");
+    await this.inRepo("branch", "-D", this.branch).catch(() => undefined);
+    await this.inRepo("update-ref", "-d", this.base).catch(() => undefined);
+    if (fs.existsSync(this.folder)) throw new Error(`The folder ${path.basename(this.folder)} is still there`);
   }
 
   /** Commits all changes to the branch of the job. */

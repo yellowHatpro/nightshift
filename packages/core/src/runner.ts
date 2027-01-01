@@ -40,6 +40,8 @@ export const RunRequestSchema = z.object({
 });
 export type RunRequest = z.infer<typeof RunRequestSchema>;
 
+const RunLogSchema = z.array(z.object({ kind: z.enum(["does", "says"]), text: z.string().max(600) })).max(40);
+
 export const RunnerPollSchema = z.object({
   runnerId: z.string().min(8).max(80),
   /** The agents of this runner, in its own order. */
@@ -59,7 +61,7 @@ export const RunnerPollSchema = z.object({
         /** Tokens that the current agent used in this run until now. */
         tokens: z.number().int().nonnegative().default(0),
         /** What the agent did and said since the last poll. An older runner sends only `activity`. */
-        log: z.array(z.object({ kind: z.enum(["does", "says"]), text: z.string().max(600) })).max(40).optional(),
+        log: RunLogSchema.optional(),
       }),
     )
     .max(50)
@@ -84,6 +86,8 @@ export interface RunnerOrders {
   /** Agents that the user turned off. They do not start work, but they finish the work that they do now. */
   off: string[];
   pullRequests: PullRequestOrder[];
+  /** True while a task in a repository of this runner is not complete, so more work can come. */
+  busy?: boolean;
   /** Suggested wait before the next poll. Longer when idle so a Sprite can sleep. */
   nextPollMs?: number;
 }
@@ -148,6 +152,8 @@ export const RunResultSchema = z.object({
   test: z
     .object({ command: z.string().max(1000), passed: z.boolean(), output: z.string().max(20_000), durationMs: z.number() })
     .optional(),
+  /** The last lines of the agent, which no poll sent. */
+  log: RunLogSchema.optional(),
   timedOut: z.boolean().default(false),
   /** True when every agent is at a limit. The work is saved, and it continues when an agent can work again. */
   waits: z.boolean().default(false),

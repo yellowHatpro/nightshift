@@ -127,7 +127,7 @@ bash scripts/dev-local.sh   # Run Worker (:8081) + Control Plane & Web UI (:8080
 
 ## 6. Target Architecture
 
-> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, the adapters for Claude Code, Codex, OpenCode, and Pi, reported usage, allowances, handoff between agents, large goals with an approved plan and ordered parts, a review by a different agent, a live view with pause and messages, draft PRs from a tested branch, an optional second test run on the worker Sprite, **Milestone 1** (separate verification vs. human `acceptance`, persistent `revision` counter, `job_feedback` history, `POST /api/jobs/:id/review`, `nightshift_review_job` MCP tool), **Milestone 2** (interactive GitHub issue triage MCQs, deterministic local analyzer + fingerprint cache + optional budget-gated LLM enrichment, per-workspace `autoApplyTriageLabels` opt-in for `nightshift-triaged`, `POST /api/triage/github` & `/apply`, `nightshift_triage_github` / `nightshift_apply_triage` MCP tools), and **Milestone 3** (deterministic `ResourceGovernor`, default 20% daytime reserve + 5% checkpoint headroom, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and phase-level reported vs. estimated accounting), and **Milestone 4** (centralized cross-agent scoped memory with `task`/`workspace`/`user` scopes, automatic Local Runner memory injection & handoff persistence, Memory Hub inspect/add/promote/edit/delete UI & `nightshift_save_memory` MCP tool, and live shift progress bar). Not built: local repo health discovery & ETag issue sync (M5), the Antigravity adapter, and time extensions.
+> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, the adapters for Claude Code, Codex, OpenCode, and Pi, reported usage, allowances, handoff between agents, large goals with an approved plan and ordered parts, a review by a different agent, a live view with pause and messages, rules for all agents, a night report, draft PRs from a tested branch, an optional second test run on the worker Sprite, **Milestone 1** (separate verification vs. human `acceptance`, persistent `revision` counter, `job_feedback` history, `POST /api/jobs/:id/review`, `nightshift_review_job` MCP tool), **Milestone 2** (interactive GitHub issue triage MCQs, deterministic local analyzer + fingerprint cache + optional budget-gated LLM enrichment, per-workspace `autoApplyTriageLabels` opt-in for `nightshift-triaged`, `POST /api/triage/github` & `/apply`, `nightshift_triage_github` / `nightshift_apply_triage` MCP tools), and **Milestone 3** (deterministic `ResourceGovernor`, default 20% daytime reserve + 5% checkpoint headroom, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and phase-level reported vs. estimated accounting), and **Milestone 4** (centralized cross-agent scoped memory with `task`/`workspace`/`user` scopes, automatic Local Runner memory injection & handoff persistence, Memory Hub inspect/add/promote/edit/delete UI & `nightshift_save_memory` MCP tool, and live shift progress bar). Not built: local repo health discovery & ETag issue sync (M5), the Antigravity adapter, and time extensions.
 
 ### 6.1 Three zones
 
@@ -232,8 +232,9 @@ The user reviews the goal and opens one pull request for it. Parts have no pull 
 ### 6.8 Review by a different agent
 
 After the tests pass, an agent that did not make the change reads it (`reviewByAgent` in `apps/ctrl/src/repository-job.ts`, `doReview` in `apps/cli/src/runner.ts`).
+- The reviewer must not be an author. `listAuthors` has every agent that worked on the code, also one that stopped at a limit or at a pause, and the agents of all parts of a goal.
 - The reviewer works in its own copy, and the runner removes that copy. A review cannot change the result.
-- `REVISE` sends the findings to the first agent one time. Then the tests and the review run again. A finding that stays puts the task in **Needs attention**.
+- `REVISE` sends the findings to the first agent one time. Then the tests and the review run again. A finding that stays puts the task in **Needs attention**. The user can continue (the agent gets the saved findings) or accept the change as it is.
 - The review is an extra check. Without a free second agent, or without a usable answer, a tested task is still **Done**, and its step says "Not reviewed". Never show a review that did not happen.
 - A part of a goal gets no review. The combined work gets one. The user can turn all reviews off in **Agents** (`agentReview`).
 
@@ -241,9 +242,17 @@ After the tests pass, an agent that did not make the change reads it (`reviewByA
 
 - Each poll of the runner carries the new lines of the agent (`log`: what it does and says). They are job events (`agent.activity`, `agent.says`). A viewer without the password does not get the words of the agent or of the user.
 - **Pause** stops the agent and saves the work on the branch. The task keeps its place in **Working** (`place.paused`), but other tasks can use the free slot.
+- A stopped run reports its usage late. The next run of the same job waits for it, so that two runs never use one copy, and the cost counts in the budget.
+- After a restart of the control service, a run that a runner still works on continues. The job does not start a second run (`finishesEarlierRun`).
 - A coding agent cannot read a message during its work. So a **message** stops it, saves the work, and starts it again with the message in its prompt.
 
-### 6.10 Life of a task
+### 6.10 Rules and the night report
+
+- **Rules** are the standing instructions of the user (`/api/rules`, `settings` keys `rules:<project>`). `requestFor` puts them last in the context of each run, so a long context cannot remove them. Plans and reviews get them too. They come from the user, so they are stronger than memory, which is advisory. Tasks without a repository do not use them.
+- A viewer without the password does not get the rules, or the `context` of a job.
+- The **night report** (`apps/ctrl/src/report.ts`) covers the 24 hours before the last work ended. It uses saved facts only, and no model. Do not add a number that Nightshift did not measure.
+
+### 6.11 Life of a task
 
 1. **Assign:** Select an agent by skill, remaining allowance, and reset time.
 2. **Work:** The agent gets only the context for its task and works in an isolated copy of the repository.

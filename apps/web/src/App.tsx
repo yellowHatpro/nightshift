@@ -15,7 +15,7 @@ import { PAGES, Sidebar, toDo, type Page } from "./components/Sidebar";
 import { TaskDetail } from "./components/TaskDetail";
 import { Files, ListView, Memory, Timeline } from "./components/Views";
 import { Logo } from "./logos";
-import { COLUMNS, Count, duration, MOD, Sign, signOf, SourceMark, Spinner, useAction, workedMs } from "./ui";
+import { COLUMNS, Count, duration, isWorking, MOD, Sign, signOf, SourceMark, Spinner, useAction, workedMs } from "./ui";
 
 type View = "board" | "list" | "timeline";
 const VIEWS = [
@@ -334,7 +334,7 @@ export function App() {
                   onWorkspacesChanged={reloadWorkspaces}
                 />
               ) : page === "agents" ? (
-                <Agents agents={board?.agents} />
+                <Agents agents={board?.agents} project={activeProject && { key: activeProject.slug ?? activeProject.repositoryName ?? activeProject.key, label: activeProject.label }} />
               ) : page === "files" ? (
                 <Files version={version} query={query} onOpen={openTask} />
               ) : (
@@ -503,7 +503,7 @@ function Night({ board }: { board: Board }) {
 
 /** The state of the night. When all work ended, it says how much time the agents worked. */
 function NightTitle({ cards, now }: { cards: BoardCard[]; now: number }) {
-  const active = cards.some((c) => c.column === "working" || c.status === "QUEUED");
+  const active = cards.some((c) => isWorking(c) || c.status === "QUEUED");
   const ended = active ? [] : cards.filter((c) => c.startedAt && c.completedAt && c.column !== "tonight" && now - Date.parse(c.completedAt) < 16 * 3_600_000);
   const total = `${cards.length} ${cards.length === 1 ? "task" : "tasks"}`;
   return (

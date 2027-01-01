@@ -124,6 +124,18 @@ const TOOLS = [
     },
   },
   {
+    name: "nightshift_rules",
+    description:
+      "Read or replace the standing rules that every Nightshift coding agent must follow, for example \"Use pnpm\" or \"Do not edit the migrations folder\". Without `rules`, it reads them. To add a rule, read first, then send the old rules together with the new one.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Repository folder name or GitHub owner/name. Leave it out for the rules of all projects." },
+        rules: { type: "string", description: "The full new text, with one rule in each line. An empty text removes all rules." },
+      },
+    },
+  },
+  {
     name: "nightshift_board",
     description:
       "Show the Nightshift board: tonight, working, more_time, attention (review a choice or a failure), needs_you (stopped before an action that is not easy to undo), and done.",
@@ -147,7 +159,7 @@ const TOOLS = [
   {
     name: "nightshift_control_job",
     description:
-      "Pause a task that an agent works on, resume it, or send the agent a message. Use this when the user wants to stop, continue, or correct the work, for example 'tell it to keep the old API'. With a message, the agent saves its work and continues with the message. To see what the agent does now, use nightshift_job_status.",
+      "Pause a task that an agent works on, resume it, or send the agent a message. Use this when the user wants to stop, continue, or correct the work, for example 'tell it to keep the old API'. With a message, the agent saves its work and continues with the message. A task that did not start yet keeps the message for its start. To see what the agent does now, use nightshift_job_status.",
     inputSchema: {
       type: "object",
       properties: {
@@ -411,8 +423,17 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
     case "nightshift_start_night":
       return apiFetch("POST", "/api/night/start");
 
-    case "nightshift_morning_briefing":
-      return apiFetch("GET", "/api/briefing");
+    case "nightshift_morning_briefing": {
+      const [report, briefing] = (await Promise.all([apiFetch("GET", "/api/report"), apiFetch("GET", "/api/briefing")])) as [{ markdown: string }, object];
+      return { report: report.markdown, ...briefing };
+    }
+
+    case "nightshift_rules": {
+      const project = String(args.project ?? "");
+      return args.rules === undefined
+        ? apiFetch("GET", `/api/rules?project=${encodeURIComponent(project)}`)
+        : apiFetch("PUT", "/api/rules", { project, rules: args.rules });
+    }
 
     case "nightshift_board": {
       const board = (await apiFetch("GET", "/api/board")) as { cards: Array<{ column: string }>; repositories: string[]; agents: unknown[] };

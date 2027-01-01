@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { jobBranch, readGoalPlan, type CriticReview, type ExecutionPlan, type Job, type RunRequest, type RunResult, type TaskNode } from "@nightshift/core";
 import { makeChoice } from "./agent-loop.js";
+import { reviewOf } from "./board.js";
 import type { ConnectorGateway } from "./connectors/index.js";
 import type { NightshiftDB } from "./db.js";
 import { startPoint, waitsForParts } from "./goals.js";
@@ -18,6 +19,8 @@ const STOPPED = {
 } as const;
 const REVIEW_STEP = "Review by a different agent";
 const REVIEW_LIMIT_MS = 10 * 60_000;
+const reviewFeedback = (findings: string[]) =>
+  `The tests passed, but a different agent reviewed your change and found these problems. Repair each real problem. Do not change correct code:\n${findings.map((f) => `- ${f}`).join("\n")}`;
 const CLEAR = { outputSummary: undefined, error: undefined, completedAt: undefined };
 
 const plan = (rationale: string, titles: string[]): ExecutionPlan => ({
@@ -57,7 +60,7 @@ export class RepositoryJobs {
   }
 
   canRun(job: Job): boolean {
-    return Boolean(job.repository && !waitsForParts(this.db, job) && this.broker.canRun(job.repository.name, this.needsGoals(job)));
+    return Boolean(job.repository && !this.broker.finishesEarlierRun(job.id) && !waitsForParts(this.db, job) && this.broker.canRun(job.repository.name, this.needsGoals(job)));
   }
 
   private needsGoals(job: Job): boolean {
@@ -67,6 +70,7 @@ export class RepositoryJobs {
   /** Why a waiting job cannot start now. */
   whyWaits(job: Job): { note: string; until?: string } | undefined {
     if (!job.repository || this.canRun(job)) return undefined;
+    if (this.broker.finishesEarlierRun(job.id)) return { note: "Nightshift restarted. The agent still works on this task." };
     const part = waitsForParts(this.db, job);
     if (part) return { note: part };
     const until = this.broker.waitsUntil(job.repository.name);
@@ -91,7 +95,9 @@ export class RepositoryJobs {
     const [change, check] = this.db.listTasksForJob(jobId) as [TaskNode, TaskNode];
     this.db.updateJob(jobId, { status: "RUNNING", startedAt: job.startedAt ?? new Date().toISOString() });
     const deadline = Date.now() + job.constraints.maxDurationSec * 1000;
-    let feedback: string | undefined;
+    const open = reviewOf(this.db, jobId);
+    // The user continued a task with an open problem from the last review.
+    let feedback = open?.verdict === "REVISE" && job.status !== "COMPLETED" ? reviewFeedback(open.findings) : undefined;
     let maxAttempts = MAX_ATTEMPTS;
     let repairedReview = false;
     const handover = this.handoverFor(job);
@@ -123,34 +129,10 @@ export class RepositoryJobs {
 
       this.save(jobId, change.id, attempt, result);
       if (isStopped()) return this.db.getJob(jobId)!;
-      if (result.error) return this.fail(jobId, change.id, result.error);
-      if (result.waits) return this.waitForAgent(jobId, change.id);
-      if (result.timedOut) {
-        this.db.updateTask(change.id, { status: "PENDING", outputSummary: result.summary || undefined });
-        return this.end(jobId, {
-          status: "NEEDS_MORE_TIME",
-          summary: `The time limit passed. The work is saved on branch ${jobBranch(jobId)}.`,
-        });
-      }
-      const testStart = new Date(Date.now() - (result.test?.durationMs ?? 0)).toISOString();
-      this.db.updateTask(change.id, { status: "SUCCEEDED", outputSummary: result.summary, completedAt: testStart });
-
-      if (result.stoppedBefore) {
-        // The tests can pass here, but the user must do or refuse the action first.
-        const job = this.end(jobId, { status: "NEEDS_ATTENTION", error: `The agent stopped before this action: ${result.stoppedBefore}` });
-        this.db.updateJob(jobId, { place: { column: "needs_you", order: 0, held: true } });
-        return { ...job, place: { column: "needs_you", order: 0, held: true } };
-      }
-      if (!result.changes?.files.length) return this.fail(jobId, change.id, `The agent changed no files. ${result.summary}`);
-      if (!result.test) {
-        this.db.updateTask(check.id, { status: "SKIPPED" });
-        return this.end(jobId, {
-          status: "NEEDS_ATTENTION",
-          error: `This repository has no test command, so the change is not checked. Review branch ${jobBranch(jobId)}.`,
-        });
-      }
-
-      const { command, passed, output, durationMs } = result.test;
+      const ended = this.endWithoutTest(jobId, change.id, check.id, result);
+      if (ended) return ended;
+      const { command, passed, output, durationMs } = result.test!;
+      const testStart = new Date(Date.now() - durationMs).toISOString();
       const onWorker = passed && result.onWorker ? await this.checkOnWorker(jobId, command, result.onWorker, deadline) : undefined;
       if (isStopped()) return this.db.getJob(jobId)!;
       const agentReviews = passed && (!onWorker || onWorker.passed) && this.canReview(jobId);
@@ -176,15 +158,14 @@ export class RepositoryJobs {
         this.db.updateTask(check.id, { ...checked, status: "SUCCEEDED", outputSummary: `The tests passed in ${(durationMs / 1000).toFixed(1)} s${onWorker ? ", and again on the worker" : ""}.` });
         const review = agentReviews ? await this.reviewByAgent(jobId, attempt, deadline, isStopped) : undefined;
         if (isStopped()) return this.db.getJob(jobId)!;
-        if (!agentReviews && earlierReview) this.db.updateTask(earlierReview.id, { status: "SKIPPED", outputSummary: "Not reviewed. No other agent was free." });
+        if (!agentReviews && earlierReview) this.db.updateTask(earlierReview.id, { status: "SKIPPED", outputSummary: this.db.getReservePolicy().agentReview === false ? "Not reviewed. Reviews are off in Agents." : "Not reviewed. No other agent was free." });
         if (review?.verdict !== "REVISE") return this.end(jobId, { status: "COMPLETED", summary: result.summary });
-        const found = review.findings.map((f) => `- ${f}`).join("\n");
         if (repairedReview) {
           return this.end(jobId, { status: "NEEDS_ATTENTION", error: `The tests passed, but ${review.model} still found a problem: ${review.findings[0]}` });
         }
         repairedReview = true;
         maxAttempts = attempt + 1;
-        feedback = `The tests passed, but a different agent reviewed your change and found these problems. Repair each real problem. Do not change correct code:\n${found}`;
+        feedback = reviewFeedback(review.findings);
         continue;
       }
       feedback = `The command "${command}" failed after your last change:\n${output.slice(-6000)}`;
@@ -195,6 +176,31 @@ export class RepositoryJobs {
         return this.fail(jobId, check.id, error);
       }
     }
+  }
+
+  /** Ends the job when its run has no test result to check. Undefined when the run has one. */
+  private endWithoutTest(jobId: string, changeId: string, checkId: string, result: RunResult): Job | undefined {
+    if (result.error) return this.fail(jobId, changeId, result.error);
+    if (result.waits) return this.waitForAgent(jobId, changeId);
+    if (result.timedOut) {
+      this.db.updateTask(changeId, { status: "PENDING", outputSummary: result.summary || undefined });
+      return this.end(jobId, { status: "NEEDS_MORE_TIME", summary: `The time limit passed. The work is saved on branch ${jobBranch(jobId)}.` });
+    }
+    const completedAt = new Date(Date.now() - (result.test?.durationMs ?? 0)).toISOString();
+    this.db.updateTask(changeId, { status: "SUCCEEDED", outputSummary: result.summary, completedAt });
+    if (result.stoppedBefore) {
+      // The tests can pass here, but the user must do or refuse the action first.
+      const job = this.end(jobId, { status: "NEEDS_ATTENTION", error: `The agent stopped before this action: ${result.stoppedBefore}` });
+      this.db.updateJob(jobId, { place: { column: "needs_you", order: 0, held: true } });
+      return { ...job, place: { column: "needs_you", order: 0, held: true } };
+    }
+    if (!result.changes?.files.length) return this.fail(jobId, changeId, `The agent changed no files. ${result.summary}`);
+    if (result.test) return undefined;
+    this.db.updateTask(checkId, { status: "SKIPPED" });
+    return this.end(jobId, {
+      status: "NEEDS_ATTENTION",
+      error: `This repository has no test command, so the change is not checked. Review branch ${jobBranch(jobId)}.`,
+    });
   }
 
   /** The part of a request that is the same for a plan and for a change. */
@@ -215,22 +221,41 @@ export class RepositoryJobs {
       repository: job.repository!.name,
       title: job.title,
       objective: job.objective,
-      context: [job.context, memoryBlock].filter(Boolean).join("\n\n").slice(-16000) || undefined,
+      // The rules come last, so a long context cannot push them out.
+      context: [[job.context, memoryBlock].filter(Boolean).join("\n\n").slice(-16000), this.rulesFor(job)].filter(Boolean).join("\n\n") || undefined,
       timeLimitSec: Math.max(1, (deadline - Date.now()) / 1000),
       budgetUsd: Math.max(0.01, job.constraints.maxBudgetUsd - this.db.getJob(job.id)!.spentUsd),
     };
   }
 
+  /** The rules of the user: first for all projects, then for the project of the job. */
+  private rulesFor(job: Job): string | undefined {
+    const name = job.repository!.name;
+    const linked = this.db.listWorkspaces().filter((w) => w.repositoryName === name).map((w) => w.slug);
+    const projects = new Set(["", name, ...linked, ...(job.externalRef ? [job.externalRef.workspace] : [])]);
+    const rules = [...projects].map((project) => this.db.getRules(project)).filter(Boolean);
+    return rules.length > 0 ? `## Rules of the user\nFollow these rules in all your work on this task:\n${rules.join("\n")}` : undefined;
+  }
+
   /** A part of a goal gets no review of its own, because the combined work gets one. */
   private canReview(jobId: string): boolean {
     const job = this.db.getJob(jobId)!;
-    return Boolean(job.agent && !job.goalId && this.db.getReservePolicy().agentReview !== false && this.broker.canReview(job.repository!.name, job.agent));
+    const authors = this.authorsOf(job);
+    return authors.length > 0 && !job.goalId && this.db.getReservePolicy().agentReview !== false && this.broker.canReview(job.repository!.name, authors);
+  }
+
+  /** All agents that changed the code, also the ones that stopped early. For a goal, these are the agents of its parts too. */
+  private authorsOf(job: Job): string[] {
+    const own = this.db.listAuthors(job.id);
+    const parts = job.goal ? this.db.listParts(job.id).flatMap((p) => this.authorsOf(p)) : [];
+    return [...new Set([...own, ...parts, ...(job.agent && !job.goal ? [job.agent] : [])])];
   }
 
   /** Lets a different agent read the tested change. Undefined when there was no usable review. This never stops the task. */
   private async reviewByAgent(jobId: string, attempt: number, deadline: number, isStopped: () => boolean): Promise<(CriticReview & { verdict: "PASS" | "REVISE" }) | undefined> {
     const job = this.db.getJob(jobId)!;
-    const author = job.agent!;
+    const authors = this.authorsOf(job);
+    const author = authors.join(" and ");
     const step = this.reviewStep(jobId);
     const started = { attempts: step.attempts + 1, startedAt: new Date().toISOString() };
     this.db.updateTask(step.id, { status: "RUNNING", ...CLEAR, ...started });
@@ -241,9 +266,9 @@ export class RepositoryJobs {
     try {
       result = await this.broker.review(
         { ...this.requestFor(job, Math.min(deadline, Date.now() + REVIEW_LIMIT_MS)), lastAttempt: true, startFrom: jobBranch(jobId) },
-        author,
+        authors,
         (progress) => {
-          this.showLog(jobId, step.id, progress);
+          this.showLog(jobId, step.id, progress, true);
           if (progress.activity && progress.activity !== this.db.getTask(step.id)!.outputSummary) this.db.updateTask(step.id, { outputSummary: progress.activity });
         },
       );
@@ -345,7 +370,7 @@ export class RepositoryJobs {
   /** Puts the job back in the queue. It continues from its branch when an agent can work again. */
   private waitForAgent(jobId: string, changeId: string): Job {
     this.db.updateTask(changeId, { status: "PENDING", ...CLEAR });
-    const waits = this.db.listEventsForJob(jobId, 5000).filter((e) => e.type === "agent.waits").length;
+    const waits = this.db.countEvents(jobId, "agent.waits");
     if (waits >= MAX_WAITS) {
       return this.end(jobId, {
         status: "NEEDS_MORE_TIME",
@@ -395,9 +420,9 @@ export class RepositoryJobs {
   }
 
   /** Saves what the agent did and said, for the live view. */
-  private showLog(jobId: string, taskId: string, { log = [], agent }: Progress): void {
+  private showLog(jobId: string, taskId: string, { log = [], agent }: Progress, reviews = false): void {
     for (const { kind, text } of log) {
-      this.db.appendEvent({ jobId, taskId, level: "info", type: kind === "says" ? "agent.says" : "agent.activity", message: text, meta: agent ? { agent } : undefined });
+      this.db.appendEvent({ jobId, taskId, level: "info", type: kind === "says" ? "agent.says" : "agent.activity", message: text, meta: agent ? { agent, ...(reviews ? { reviews } : {}) } : undefined });
     }
   }
 
@@ -432,6 +457,13 @@ export class RepositoryJobs {
         ...result.choices.filter((c) => !known.has(c.question)).map((c) => makeChoice(c.question, c.chosen, c.alternatives)),
       ],
     });
+    // A short run can end before the first poll, and then no line names its agent.
+    const authors = new Set(this.db.listAuthors(jobId));
+    for (const { agent } of result.usage) {
+      if (authors.has(agent)) continue;
+      authors.add(agent);
+      this.db.appendEvent({ jobId, taskId, level: "info", type: "agent.worked", message: `${agent} worked on this task.`, meta: { agent } });
+    }
     for (const [i, { agent, stopped }] of result.usage.entries()) {
       if (!stopped) continue;
       const next = result.usage[i + 1]?.agent;
@@ -489,31 +521,26 @@ export class RepositoryJobs {
   /** Applies a result that arrived after ctrl restarted while the Local Runner was still working. */
   async recoverResult(jobId: string, result: RunResult): Promise<void> {
     const job = this.db.getJob(jobId);
-    if (!job || ["COMPLETED", "CANCELLED"].includes(job.status)) return;
+    if (!job || !["QUEUED", "PLANNING", "RUNNING", "VERIFYING"].includes(job.status)) return;
+    // The runner stopped before the end, so there is no result. The job continues from its branch.
+    if (!result.error && !result.waits && !result.timedOut && !result.plan && !result.changes) return;
     const tasks = this.db.listTasksForJob(jobId);
     const [change, check] = tasks as [TaskNode | undefined, TaskNode | undefined];
     if (!change) return;
 
     this.save(jobId, change.id, Math.max(1, change.attempts), result);
-    if (result.error) {
-      this.fail(jobId, change.id, result.error);
-      return;
-    }
-    if (job.goal && !job.goal.approved) {
+    if (job.goal && !job.goal.approved && !result.error) {
       // Without a usable plan, the job is in the queue again and makes a new one.
       try {
         this.planReady(jobId, change.id, result);
       } catch {}
       return;
     }
-    if (result.timedOut) {
-      this.db.updateTask(change.id, { status: "PENDING", outputSummary: result.summary || undefined });
-      this.end(jobId, { status: "NEEDS_MORE_TIME", summary: `The time limit passed. The work is saved on branch ${jobBranch(jobId)}.` });
-      return;
-    }
+    if (this.endWithoutTest(jobId, change.id, check?.id ?? change.id, result)) return;
     const now = new Date().toISOString();
-    this.db.updateTask(change.id, { status: "SUCCEEDED", outputSummary: result.summary, completedAt: now });
     if (result.test && check) {
+      // The job must not start again during the review.
+      this.db.updateJob(jobId, { status: "RUNNING" });
       const { command, passed, output, durationMs } = result.test;
       const criticReview = passed ? await this.reviewDiffWithConnector(this.db.getJob(jobId)!, result.diff, output) : undefined;
       this.db.insertVerification({
@@ -533,9 +560,7 @@ export class RepositoryJobs {
         completedAt: now,
       });
       this.end(jobId, passed ? { status: "COMPLETED", summary: result.summary } : { status: "NEEDS_ATTENTION", error: `Tests failed after restart recovery on branch ${jobBranch(jobId)}.` });
-      return;
     }
-    this.end(jobId, { status: "NEEDS_ATTENTION", summary: result.summary || `Recovered work on branch ${jobBranch(jobId)}.` });
   }
 
   /** Uses the configured LLM Sprites Connector (e.g. OpenRouter) for an independent review of the diff and test output. */

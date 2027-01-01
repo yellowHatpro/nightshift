@@ -14,7 +14,7 @@ import {
   type ReviewJobInput,
   type TaskNode,
 } from "@nightshift/core";
-import { listBoard } from "./board.js";
+import { isTestedWithProblem, listBoard } from "./board.js";
 import type { TaskExecutor } from "./agent-loop.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftDB } from "./db.js";
@@ -238,7 +238,7 @@ export class JobScheduler {
   continueJob(jobId: string): Job {
     const job = this.db.getJob(jobId);
     if (!job) throw new Error("Job not found");
-    if (job.place?.paused) return this.resumeJob(job);
+    if (job.place?.paused && job.status === "NEEDS_MORE_TIME") return this.resumeJob(job);
     if (!["NEEDS_MORE_TIME", "NEEDS_ATTENTION", "FAILED"].includes(job.status) || this.activeJobs.has(jobId)) {
       throw new Error("This job cannot continue now");
     }
@@ -266,7 +266,7 @@ export class JobScheduler {
 
   /**
    * Gives the agent a message from the user. An agent cannot read during its work,
-   * so it stops, its work is saved, and it continues with the message. A paused job continues too.
+   * so it stops, its work is saved, and it continues with the message. A paused or stopped job continues too.
    */
   messageJob(jobId: string, text: string): Job {
     const job = this.db.getJob(jobId);
@@ -279,7 +279,9 @@ export class JobScheduler {
     this.db.updateJob(jobId, { context });
     this.db.appendEvent({ jobId, level: "info", type: "user.message", message: text });
     if (works) this.stopRun(jobId);
-    return works || job.place?.paused ? this.resumeJob(this.db.getJob(jobId)!) : this.db.getJob(jobId)!;
+    if (works || job.place?.paused) return this.resumeJob(this.db.getJob(jobId)!);
+    if (["NEEDS_MORE_TIME", "NEEDS_ATTENTION", "FAILED"].includes(job.status) && !this.activeJobs.has(jobId)) void this.enqueue(jobId);
+    return this.db.getJob(jobId)!;
   }
 
   private resumeJob(job: Job): Job {
@@ -300,7 +302,7 @@ export class JobScheduler {
   /** A step that stopped is not in progress. */
   private waitAtStep(jobId: string): void {
     for (const t of this.db.listTasksForJob(jobId)) {
-      if (t.status === "RUNNING" || t.status === "VERIFYING") this.db.updateTask(t.id, { status: "PENDING", outputSummary: undefined });
+      if (t.status === "RUNNING" || t.status === "VERIFYING") this.db.updateTask(t.id, { status: "PENDING", outputSummary: undefined, completedAt: new Date().toISOString() });
     }
   }
 
@@ -320,7 +322,9 @@ export class JobScheduler {
     const now = new Date().toISOString();
 
     if (input.decision === "accept") {
-      if (job.status !== "COMPLETED") {
+      // The user decides when a review found a problem in a change that passed its tests.
+      if (isTestedWithProblem(this.db, job)) this.db.updateJob(job.id, { status: "COMPLETED", error: undefined, place: undefined });
+      else if (job.status !== "COMPLETED") {
         throw new Error("Only a verified, completed task can be accepted");
       }
       const feedback: JobFeedback = {
@@ -489,7 +493,11 @@ export class JobScheduler {
     if (this.activeJobs.has(jobId)) {
       this.stoppedJobs.add(jobId);
       this.repositoryJobs?.stop(jobId);
-    } else this.settle(this.db.getJob(jobId)!);
+    } else {
+      // A runner can still work on it, when the run started before a restart.
+      this.repositoryJobs?.stop(jobId);
+      this.settle(this.db.getJob(jobId)!);
+    }
   }
 
   /** Lets a job wait for the night, or start at the next free place. */
@@ -589,7 +597,7 @@ export class JobScheduler {
   recoverInterruptedJobs(): void {
     this.db.failInterruptedActions();
     for (const job of this.db.listJobsByStatus(["PLANNING", "RUNNING", "VERIFYING"])) {
-      const recoveries = this.db.listEventsForJob(job.id, 5000).filter((e) => e.type === "job.recovered").length;
+      const recoveries = this.db.countEvents(job.id, "job.recovered");
       if (recoveries >= MAX_RECOVERIES) {
         this.db.updateJob(job.id, {
           status: "FAILED",
@@ -613,8 +621,10 @@ export class JobScheduler {
     const job = this.db.getJob(jobId);
     if (!job) return null;
     if (this.activeJobs.has(jobId)) this.stopRun(jobId);
+    else this.repositoryJobs?.stop(jobId);
     this.db.updateJob(jobId, {
       status: "CANCELLED",
+      place: undefined,
       completedAt: new Date().toISOString(),
     });
     this.db.appendEvent({

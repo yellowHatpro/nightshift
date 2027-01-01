@@ -1,5 +1,5 @@
 import type { BoardCard, BoardColumn } from "../api";
-import { duration, workedMs } from "../ui";
+import { duration, isWorking, workedMs } from "../ui";
 
 const DAY = 24 * 3_600_000;
 const SAMPLES = 32;
@@ -19,7 +19,7 @@ export function Overview({ cards, now }: { cards: BoardCard[]; now: number }) {
   const inColumn = (...keys: BoardColumn[]) => cards.filter((c) => keys.includes(c.column));
   const verified = cards.filter((c) => c.status === "COMPLETED");
   const accepted = verified.filter((c) => c.acceptance === "ACCEPTED").length;
-  const working = inColumn("working");
+  const working = cards.filter(isWorking);
   const waiting = inColumn("attention", "needs_you");
   const needsYou = inColumn("needs_you").length;
   const queued = inColumn("tonight").length;
@@ -35,7 +35,7 @@ export function Overview({ cards, now }: { cards: BoardCard[]; now: number }) {
         points={series(cards, now, (t) => verified.filter((c) => ended(c, t)).length)} />
       <Stat tone="orange" title="In progress" about="Tasks that agents work on now" value={working.length}
         delta={`${queued} tonight`} rest="in the queue"
-        points={series(cards, now, (t) => cards.filter((c) => c.startedAt && Date.parse(c.startedAt) <= t && !ended(c, t) && (c.completedAt || c.column === "working")).length)} />
+        points={series(cards, now, (t) => cards.filter((c) => c.startedAt && Date.parse(c.startedAt) <= t && !ended(c, t) && (c.completedAt || isWorking(c))).length)} />
       <Stat tone="blue" title="Waiting for you" about="Choices and approvals" value={waiting.length}
         delta={`${needsYou} blocked`} rest="until you decide"
         points={waiting.every((c) => c.completedAt) ? series(cards, now, (t) => waiting.filter((c) => ended(c, t)).length) : []} />

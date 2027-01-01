@@ -261,6 +261,88 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     assert.equal(open.column, "attention");
     assert.match(open.note, /The tests passed, but Codex still found a problem: sum\.js/);
     assert.deepEqual(open.checks, { passed: 1, total: 1 });
+
+    // Continue gives the saved findings to the agent, and the user can also accept the change as it is.
+    assert.equal(open.canAccept, true);
+    const before = s.db.countEvents(open.id, "task.started");
+    await s.call("POST", `/api/jobs/${open.id}/continue`);
+    await s.until(() => s.db.countEvents(open.id, "task.started") > before);
+    await s.until(() => s.db.getJob(open.id).status === "NEEDS_ATTENTION");
+    assert.match(show(s, open.id, "repaired.txt"), /yes/);
+    await s.call("POST", `/api/jobs/${open.id}/review`, { decision: "accept" });
+    const accepted = await s.card(open.id);
+    assert.deepEqual([accepted.column, accepted.status, accepted.acceptance], ["done", "COMPLETED", "ACCEPTED"]);
+  });
+
+  test("no agent reviews its own work, also after a handover", async (t) => {
+    const s = await setup(t, { agent: ["claude", "codex"] });
+    // Claude starts the work and reaches its limit, and Codex completes it. No third agent can review it.
+    const card = await s.ended(await s.add("AT-LIMIT"));
+    assert.equal(card.column, "done", card.note);
+    assert.equal(card.review, undefined);
+    assert.deepEqual(s.db.listAuthors(card.id).sort(), ["Claude Code", "Codex"]);
+  });
+
+  test("the run from before a restart completes, and a second run does not start", async (t) => {
+    const s = await setup(t, { runner: false });
+    const poll = (broker, runs = [], runnerId = "runner-one") => broker.poll({ runnerId, agents: ["Pi"], repositories: ["my-app"], onGitHub: [], can: [], runs });
+    const first = async (title) => {
+      const id = await s.add("Repair it", { title });
+      const start = await s.until(() => { const orders = poll(s.broker); return orders.start.length > 0 && orders.start; });
+      return { id, run: start[0].id, active: { id: start[0].id, step: "change", activity: "", tokens: 0 } };
+    };
+    const restart = () => {
+      const broker = new RunnerBroker(new AgentLimits(s.db), undefined, undefined, s.db);
+      const jobs = new RepositoryJobs(s.db, broker, {});
+      t.after(() => broker.close());
+      return { broker, jobs };
+    };
+    const usage = [{ agent: "Pi", tokens: 10, costUsd: 0.4 }];
+    const empty = { summary: "", choices: [], stoppedBefore: "", diff: "", timedOut: false, waits: false };
+
+    const a = await first("Complete");
+    s.db.updateJob(a.id, { status: "QUEUED" });
+    const one = restart();
+    assert.deepEqual(poll(one.broker, [a.active]).stop, []);
+    assert.equal(one.jobs.canRun(s.db.getJob(a.id)), false);
+    assert.equal((await s.card(a.id)).column, "working");
+    // The runner stopped before the end, so the job stays in the queue.
+    const two = restart();
+    poll(two.broker, [a.active]);
+    two.broker.finish(a.run, { ...empty, usage });
+    assert.equal(s.db.getJob(a.id).status, "QUEUED");
+    assert.equal(two.jobs.canRun(s.db.getJob(a.id)), true);
+
+    // A run that the user stopped after the restart gets a stop order, and its late result does not count.
+    const b = await first("Stopped");
+    s.db.updateJob(b.id, { status: "QUEUED" });
+    const three = restart();
+    poll(three.broker, [b.active]);
+    three.broker.stop(b.id);
+    s.db.updateJob(b.id, { status: "READY" });
+    assert.deepEqual(poll(three.broker, [b.active]).stop, [b.run]);
+    three.broker.finish(b.run, { ...empty, usage });
+    assert.equal(s.db.getJob(b.id).status, "READY");
+  });
+
+  test("the cost of a stopped run counts, and the next run waits for it", async (t) => {
+    const s = await setup(t, { runner: false });
+    const poll = (runs = []) => s.call("POST", "/api/runner/poll", { runnerId: "runner-one", agents: ["Pi"], repositories: ["my-app"], runs });
+    const id = await s.add("Repair it", { constraints: { maxBudgetUsd: 1.5 } });
+    await poll();
+    const { start } = await poll();
+    const active = [{ id: start[0].id, step: "change", activity: "Reads" }];
+    await poll(active);
+    await s.call("POST", `/api/jobs/${id}/message`, { text: "Keep the old name" });
+    await s.until(() => s.db.getJob(id).status === "RUNNING");
+    const stopping = await poll(active);
+    assert.deepEqual([stopping.stop, stopping.start], [[start[0].id], []]);
+    assert.equal(stopping.busy, true);
+    await s.call("POST", `/api/runner/runs/${start[0].id}/result`, { usage: [{ agent: "Pi", tokens: 10, costUsd: 1.2 }] });
+    const next = (await poll()).start[0];
+    assert.match(next.context, /Keep the old name/);
+    assert.ok(Math.abs(next.budgetUsd - 0.3) < 0.001, String(next.budgetUsd));
+    assert.equal(s.db.getJob(id).spentUsd, 1.2);
   });
 
   test("a task is done without a review when there is no usable one", async (t) => {
@@ -277,6 +359,33 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     await s.call("PUT", "/api/governance/policy", { agentReview: true });
     await s.call("PATCH", "/api/agents/Codex", { enabled: false });
     assert.equal((await s.ended(await s.add("Repair it"))).steps.items.length, 2);
+  });
+
+  test("each agent gets the rules of the user, and the report tells what happened", async (t) => {
+    const s = await setup(t, { agent: ["claude", "codex"] });
+    assert.match((await s.call("PUT", "/api/rules", { rules: "x".repeat(4001) })).error, /4000/);
+    await s.call("PUT", "/api/rules", { rules: "- Use pnpm" });
+    await s.call("PUT", "/api/rules", { project: "my-app", rules: "- Keep the old API" });
+    await s.call("PUT", "/api/rules", { project: "other-app", rules: "- A rule of a different project" });
+    assert.equal((await s.call("GET", "/api/rules?project=my-app")).rules, "- Keep the old API");
+
+    // A long context must not push out the rules.
+    const done = await s.ended(await s.add("SAVE-PROMPT FIND-ONCE", { context: "word ".repeat(3000) }));
+    const prompt = show(s, done.id, "prompt.txt");
+    assert.match(prompt, /## Rules of the user\nFollow these rules[^\n]*\n- Use pnpm\n- Keep the old API/);
+    assert.doesNotMatch(prompt, /different project/);
+    await s.ended(await s.add("FIND-ALWAYS"));
+    // After this task, Claude is at its limit, so no second agent can review.
+    await s.ended(await s.add("AT-LIMIT"));
+
+    const report = await s.call("GET", "/api/report");
+    assert.deepEqual([report.tested, report.needsYou, report.running], [2, 1, 0]);
+    assert.equal(report.handovers, 1);
+    assert.equal(report.sentBack, 3);
+    assert.deepEqual(report.agents.map((a) => a.name).sort(), ["Claude Code", "Codex"]);
+    assert.ok(report.moments.some((m) => m.jobId === done.id && m.tone === "good" && /The tests passed/.test(m.text)));
+    assert.match(report.markdown, /2 tasks done and tested, 1 for you to check/);
+    assert.match(report.markdown, /1 handover at a limit/);
   });
 
   test("the user can see, pause, and correct the work", async (t) => {

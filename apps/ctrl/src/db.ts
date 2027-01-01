@@ -1061,6 +1061,23 @@ export class NightshiftDB {
     return full;
   }
 
+  countEvents(jobId: string, type: string): number {
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM job_events WHERE job_id = ? AND type = ?").get(jobId, type) as { n: number }).n);
+  }
+
+  /** All agents that worked on the code of a job. An agent that made a plan or a review did not change the code. */
+  listAuthors(jobId: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT json_extract(meta_json, '$.agent') AS agent FROM job_events
+         WHERE job_id = ? AND type IN ('agent.activity', 'agent.says', 'agent.worked')
+           AND json_extract(meta_json, '$.agent') IS NOT NULL AND json_extract(meta_json, '$.reviews') IS NULL
+           AND id > COALESCE((SELECT MAX(id) FROM job_events WHERE job_id = ? AND type LIKE 'plan.%'), 0)`,
+      )
+      .all(jobId, jobId) as Array<{ agent: string }>;
+    return rows.map((r) => r.agent);
+  }
+
   /** The newest events of a job, oldest first. */
   listEventsForJob(jobId: string, limit = 200): JobEvent[] {
     const rows = this.db
@@ -1125,6 +1142,11 @@ export class NightshiftDB {
          VALUES (?, ?, ?, ?)`,
       )
       .run(id, jobId, runnerId ?? null, new Date().toISOString());
+  }
+
+  /** The job of a run that started before the last restart. */
+  activeRunJob(id: string): string | undefined {
+    return (this.db.prepare("SELECT job_id FROM active_runs WHERE id = ?").get(id) as { job_id: string } | undefined)?.job_id;
   }
 
   takeActiveRun(id: string): string | null {
@@ -1324,6 +1346,17 @@ export class NightshiftDB {
       maxShiftCostUsd: parsed.maxShiftCostUsd,
       agentReview: parsed.agentReview,
     };
+  }
+
+  /** The rules of the user for the agents. The project "" is for all projects. */
+  getRules(project = ""): string {
+    const row = this.db.prepare("SELECT value_json FROM settings WHERE key = ?").get(`rules:${project}`) as { value_json: string } | undefined;
+    return row ? String(JSON.parse(row.value_json)) : "";
+  }
+
+  saveRules(project: string, text: string): void {
+    queueMicrotask(() => this.events.emit("change"));
+    this.db.prepare("INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)").run(`rules:${project}`, JSON.stringify(text));
   }
 
   saveReservePolicy(policy: ReservePolicy): void {

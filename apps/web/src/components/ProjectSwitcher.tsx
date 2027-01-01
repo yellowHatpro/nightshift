@@ -1,6 +1,7 @@
 import { ArrowRight, Check, ChevronDown, Home } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { BoardCard, Workspace } from "../api";
+import { isWorking } from "../ui";
 
 interface ProjectIdentity {
   /** Stable identifier: workspace slug ("owner/repo") or local repository name ("my-app"). */
@@ -74,7 +75,7 @@ export function deriveProjects(
   return [...map.values()].map((item) => {
     const scoped = cards.filter((c) => matchesProject(c, item));
     const tonight = scoped.filter((c) => c.column === "tonight").length;
-    const working = scoped.filter((c) => c.column === "working").length;
+    const working = scoped.filter(isWorking).length;
     const readyIds = scoped.filter((c) => c.status === "READY").map((c) => c.id);
     const totalTasks = scoped.length;
     const verifiedTasks = scoped.filter((c) => c.status === "COMPLETED").length;

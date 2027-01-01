@@ -62,6 +62,7 @@ Usage:
   nightshift resume <job-id>         Continue a paused or stopped job
   nightshift tell <job-id> "<text>"  Send the agent a message. It continues with it
   nightshift briefing                Print your consolidated Morning Briefing
+  nightshift report                  Print a short report of the last night, as Markdown
   nightshift approve <action-id>     Approve and execute a staged external action
   nightshift reject <action-id>      Reject a staged external action
   nightshift memory [query]          Search Shared Memory across jobs
@@ -274,6 +275,9 @@ async function main(): Promise<void> {
       case "briefing":
         await cmdBriefing(jsonOut);
         break;
+      case "report":
+        console.log((await apiFetch<{ markdown: string }>("GET", "/api/report")).markdown);
+        break;
       case "status":
         await cmdStatus(positional[0] ?? "", jsonOut);
         break;
@@ -283,8 +287,8 @@ async function main(): Promise<void> {
         const [id, ...words] = positional;
         if (!id || (cmd === "tell" && words.length === 0)) throw new Error(`Usage: nightshift ${cmd} <job-id>${cmd === "tell" ? ' "<text>"' : ""}`);
         const [route, body] = cmd === "tell" ? ["message", { text: words.join(" ") }] : [cmd === "pause" ? "pause" : "continue", undefined];
-        await apiFetch("POST", `/api/jobs/${encodeURIComponent(id)}/${route}`, body);
-        console.log(cmd === "pause" ? "Paused. The work is saved." : cmd === "tell" ? "Sent. The agent continues with your message." : "The job continues.");
+        const { job } = await apiFetch<{ job: { status: string } }>("POST", `/api/jobs/${encodeURIComponent(id)}/${route}`, body);
+        console.log(cmd === "pause" ? "Paused. The work is saved." : cmd === "tell" ? job.status === "READY" ? "Saved. The agent reads it when the task starts." : "Sent. The agent continues with your message." : "The job continues.");
         break;
       }
       case "approve": {
