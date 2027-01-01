@@ -219,7 +219,7 @@ export function App() {
     { id: "add", label: "Create task", hint: "N", icon: <Plus size={14} />, run: () => setDialog("add") },
     ...(board?.stopped
       ? [{ id: "resume-all", label: "Resume all agents", icon: <Play size={14} />, run: () => void api.resumeAll().catch((e: Error) => setProblem(e.message)) }]
-      : board && isActive(board)
+      : board && isActive(board.cards)
         ? [{ id: "stop-all", label: "Stop all agents", icon: <Square size={14} />, run: () => void api.stopAll().catch((e: Error) => setProblem(e.message)) }]
         : []),
     ...(board?.ready && !board.stopped ? [{ id: "start", label: "Start the night", icon: <Play size={14} />, run: () => void api.startNight().catch((e: Error) => setProblem(e.message)) }] : []),
@@ -480,12 +480,13 @@ function Resizer({ width, onResize, onHide }: { width: number; onResize: (w: num
   );
 }
 
-const isActive = (board: Board) => board.counts.working + board.counts.tonight - board.ready > 0;
+/** True while an agent works, or while a task waits for a free place. A paused task is not active. */
+const isActive = (cards: BoardCard[]) => cards.some((c) => isWorking(c) || c.status === "QUEUED");
 
 /** Starts the night, stops all agents, or says that the user can sleep. */
 function Night({ board }: { board: Board }) {
   const start = useAction();
-  const active = isActive(board);
+  const active = isActive(board.cards);
   const { stopped } = board;
   return (
     <div className="night">
@@ -518,7 +519,7 @@ function Night({ board }: { board: Board }) {
 
 /** The state of the night. When all work ended, it says how much time the agents worked. */
 function NightTitle({ cards, now, stopped }: { cards: BoardCard[]; now: number; stopped?: boolean }) {
-  const active = cards.some((c) => isWorking(c) || c.status === "QUEUED");
+  const active = isActive(cards);
   const ended = active ? [] : cards.filter((c) => c.startedAt && c.completedAt && c.column !== "tonight" && now - Date.parse(c.completedAt) < 16 * 3_600_000);
   const total = `${cards.length} ${cards.length === 1 ? "task" : "tasks"}`;
   return (

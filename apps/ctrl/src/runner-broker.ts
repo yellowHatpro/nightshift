@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { PullRequest, PullRequestOrder, PullRequestResult, RunRequest, RunResult, RunnerOrders, RunnerPoll } from "@nightshift/core";
+import { RunResultSchema, type PullRequest, type PullRequestOrder, type PullRequestResult, type RunRequest, type RunResult, type RunnerOrders, type RunnerPoll } from "@nightshift/core";
 import type { AgentLimits, AgentState } from "./agent-limits.js";
 import type { NightshiftDB } from "./db.js";
 import type { ResourceGovernor } from "./resource-governor.js";
@@ -400,8 +400,14 @@ export class RunnerBroker {
       this.ready = "";
     }
     for (const [id, run] of this.runs) {
-      if (run.runnerId ? !this.runners.has(run.runnerId) : this.runnersFor(run.request.repository).length === 0) {
-        this.fail(id, "The runner on your computer stopped. Start it again, then continue this task.");
+      if (run.runnerId) {
+        if (!this.runners.has(run.runnerId)) this.fail(id, "The runner on your computer stopped. Start it again, then continue this task.");
+      } else if (this.runnersFor(run.request.repository).length === 0) {
+        // No runner took this run, so nothing is lost. The job waits for the next runner.
+        this.governor?.releaseForJob(run.request.jobId, "RELEASED");
+        this.runs.delete(id);
+        this.ready = "";
+        run.resolve(RunResultSchema.parse({ runnerStopped: true }));
       }
     }
   }

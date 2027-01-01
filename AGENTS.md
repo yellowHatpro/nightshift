@@ -243,7 +243,7 @@ After the tests pass, an agent that did not make the change reads it (`reviewByA
 - Each poll of the runner carries the new lines of the agent (`log`: what it does and says). They are job events (`agent.activity`, `agent.says`). A viewer without the password does not get the words of the agent or of the user.
 - **Pause** stops the agent and saves the work on the branch. The task keeps its place in **Working** (`place.paused`), but other tasks can use the free slot.
 - **Stop all** (`/api/stop-all`, `settings` key `stop_all`) pauses each task that has an agent. `pump()` starts nothing until `/api/resume-all`, also after a restart. Resume continues only the tasks that the stop paused.
-- When the user stops a runner with Ctrl+C, its tasks go back to the queue (`runnerStopped`). They continue when a runner connects again.
+- When the user stops a runner with Ctrl+C, its tasks go back to the queue (`runnerStopped`). They continue when a runner connects again. A run that no runner took yet does the same. A complete result is still sent.
 - A stopped run reports its usage late. The next run of the same job waits for it, so that two runs never use one copy, and the cost counts in the budget.
 - After a restart of the control service, a run that a runner still works on continues. The job does not start a second run (`finishesEarlierRun`). The runner has one minute to connect again. After that, a different runner can take the job.
 - A coding agent cannot read a message during its work. So a **message** stops it, saves the work, and starts it again with the message in its prompt.
@@ -252,7 +252,7 @@ After the tests pass, an agent that did not make the change reads it (`reviewByA
 
 - **Rules** are the standing instructions of the user (`/api/rules`, `settings` keys `rules:<project>`). `requestFor` puts them last in the context of each run, so a long context cannot remove them. Plans and reviews get them too. They come from the user, so they are stronger than memory, which is advisory. Tasks without a repository do not use them.
 - A viewer without the password does not get the rules, the `context` of a job, the feedback, or the notes of the user in Memory.
-- The **night report** (`apps/ctrl/src/report.ts`) covers the 24 hours before the last work ended. It uses saved facts only, and no model. Do not add a number that Nightshift did not measure. Only a completed task in a repository counts as tested.
+- The **night report** (`apps/ctrl/src/report.ts`) covers the 24 hours before the last work ended. It uses saved facts only, and no model. Do not add a number that Nightshift did not measure. Only a completed task in a repository counts as tested. The story of a task uses only the events of its current revision, so an old review never counts for a new change.
 
 ### 6.11 Life of a task
 

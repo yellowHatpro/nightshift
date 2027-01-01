@@ -181,6 +181,7 @@ export class JobScheduler {
     this.db.updateJob(jobId, {
       status: "QUEUED",
       queuedAt: new Date().toISOString(),
+      summary: undefined,
       error: undefined,
       completedAt: undefined,
       place: undefined,
@@ -1035,6 +1036,11 @@ export class JobScheduler {
     let previousFeedback: string | undefined;
 
     for (let attempt = 1; attempt <= task.maxAttempts; attempt += 1) {
+      // The user stopped the job. The attempt in progress ended, and no new one starts.
+      if (this.stoppedJobs.has(jobId)) {
+        this.db.updateTask(taskId, { status: "PENDING" });
+        return;
+      }
       this.db.updateTask(taskId, {
         status: "RUNNING",
         attempts: attempt,
@@ -1136,7 +1142,7 @@ export class JobScheduler {
         });
       }
 
-      if (attempt < task.maxAttempts && task.rollbackOnRetry && checkpoint) {
+      if (attempt < task.maxAttempts && task.rollbackOnRetry && checkpoint && !this.stoppedJobs.has(jobId)) {
         await this.rollBack(jobId, taskId, checkpoint, parallelStep, attempt + 1);
       }
     }

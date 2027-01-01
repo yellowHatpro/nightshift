@@ -20,7 +20,7 @@ const SENSITIVE_ENV_PATTERNS = [
   /^NODE_TEST_/i,
 ];
 
-export function sanitizedEnv(): NodeJS.ProcessEnv {
+function sanitizedEnv(): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;

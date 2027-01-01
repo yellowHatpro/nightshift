@@ -274,6 +274,7 @@ export interface NightReport {
   done: number;
   needsYou: number;
   running: number;
+  paused: number;
   files: number;
   added: number;
   removed: number;
@@ -281,7 +282,7 @@ export interface NightReport {
   reviewed: number;
   sentBack: number;
   agents: Array<{ name: string; tokens: number; tasks: number }>;
-  tasks: Array<{ id: string; title: string; agent?: string; result: "tested" | "done" | "needs_you" | "running" | "waiting"; note?: string; change?: string; story: string; files: number; added: number; removed: number }>;
+  tasks: Array<{ id: string; title: string; agent?: string; result: "tested" | "done" | "needs_you" | "running" | "paused" | "waiting"; note?: string; change?: string; story: string; files: number; added: number; removed: number }>;
   moments: Array<{ at: string; jobId: string; title: string; tone: "start" | "good" | "warn" | "info"; text: string }>;
   markdown: string;
 }

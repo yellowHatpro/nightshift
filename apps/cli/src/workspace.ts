@@ -64,7 +64,7 @@ export class Workspace {
 
   constructor(
     private readonly repo: Repository,
-    private readonly jobId: string,
+    jobId: string,
   ) {
     const home = privateFolder();
     this.folder = path.join(home, "copies", repo.name, jobId);

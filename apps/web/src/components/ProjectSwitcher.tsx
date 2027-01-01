@@ -177,7 +177,7 @@ export function ProjectBadge({ seed, size = 32 }: { seed: string; size?: number 
   );
 }
 
-export function ProgressRing({ pct, size = 13 }: { pct: number; size?: number }) {
+function ProgressRing({ pct, size = 13 }: { pct: number; size?: number }) {
   const r = 4.6;
   const c = 2 * Math.PI * r;
   const clamped = Math.max(0, Math.min(100, pct));

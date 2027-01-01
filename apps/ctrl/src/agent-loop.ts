@@ -72,7 +72,7 @@ export class TaskExecutor {
   }
 
   async execute(ctx: TaskExecutionContext): Promise<TaskExecutionResult> {
-    const { job, task, capability, attempt, previousFailureFeedback } = ctx;
+    const { job, task, attempt, previousFailureFeedback } = ctx;
 
     // 1. If task requested a pre-installed Sprite coding CLI, run it on Sprites (or locally when explicitly enabled),
     //    skipping attempt 1 when `simulateFailureOnce` is set so rollback drills remain deterministic.

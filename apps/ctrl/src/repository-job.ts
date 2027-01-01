@@ -140,7 +140,8 @@ export class RepositoryJobs {
       const onWorker = passed && result.onWorker ? await this.checkOnWorker(jobId, command, result.onWorker, deadline) : undefined;
       if (isStopped()) return this.db.getJob(jobId)!;
       const agentReviews = passed && (!onWorker || onWorker.passed) && this.canReview(jobId);
-      const criticReview = passed && !agentReviews ? await this.reviewDiffWithConnector(this.db.getJob(jobId)!, result.diff, output) : undefined;
+      const criticReview = passed && !agentReviews && (!onWorker || onWorker.passed) ? await this.reviewDiffWithConnector(this.db.getJob(jobId)!, result.diff, output) : undefined;
+      if (isStopped()) return this.db.getJob(jobId)!;
       this.db.insertVerification({
         id: `ver_${crypto.randomBytes(4).toString("hex")}`,
         jobId,
@@ -165,7 +166,7 @@ export class RepositoryJobs {
         if (!agentReviews && earlierReview) this.db.updateTask(earlierReview.id, { status: "SKIPPED", outputSummary: this.db.getReservePolicy().agentReview === false ? "Not reviewed. Reviews are off in Agents." : "Not reviewed. No other agent was free." });
         if (review?.verdict !== "REVISE") return this.end(jobId, { status: "COMPLETED", summary: result.summary });
         if (repairedReview) {
-          return this.end(jobId, { status: "NEEDS_ATTENTION", error: `The tests passed, but ${review.model} still found a problem: ${review.findings[0]}` });
+          return this.end(jobId, { status: "NEEDS_ATTENTION", summary: result.summary, error: `The tests passed, but ${review.model} still found a problem: ${review.findings[0]}` });
         }
         repairedReview = true;
         maxAttempts = attempt + 1;
@@ -560,6 +561,8 @@ export class RepositoryJobs {
       this.db.updateJob(jobId, { status: "RUNNING" });
       const { command, passed, output, durationMs } = result.test;
       const criticReview = passed ? await this.reviewDiffWithConnector(this.db.getJob(jobId)!, result.diff, output) : undefined;
+      // The user can stop or move the job during the review.
+      if (this.db.getJob(jobId)?.status !== "RUNNING") return;
       this.db.insertVerification({
         id: `ver_${crypto.randomBytes(4).toString("hex")}`,
         jobId,

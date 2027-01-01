@@ -35,8 +35,9 @@ export function Report({ report, cards, onOpen }: Props) {
   const facts = [
     report.files > 0 && `${count(report.files, "file")} changed`,
     report.reviewed > 0 && `${count(report.reviewed, "review")} by a different agent`,
-    report.handovers > 0 && `${count(report.handovers, "handover")} at a limit`,
+    report.handovers > 0 && `${count(report.handovers, "handover")} to a different agent`,
     report.running > 0 && `${report.running} in progress`,
+    report.paused > 0 && `${report.paused} paused`,
   ].filter(Boolean);
   // The newest work comes first.
   const of = (...results: Task["result"][]) => report.tasks.filter((t) => results.includes(t.result)).reverse();

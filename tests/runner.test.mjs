@@ -437,7 +437,7 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     assert.deepEqual(report.agents.map((a) => a.name).sort(), ["Claude Code", "Codex"]);
     assert.ok(report.moments.some((m) => m.jobId === done.id && m.tone === "good" && /The tests passed/.test(m.text)));
     assert.match(report.markdown, /2 tasks done and tested, 1 for you to check/);
-    assert.match(report.markdown, /1 handover at a limit/);
+    assert.match(report.markdown, /1 handover to a different agent/);
     // Each task has a short story, and the task that needs the user comes first.
     const story = (title) => report.tasks.filter((t) => t.result === title).map((t) => t.story);
     assert.deepEqual(story("tested"), [
@@ -489,7 +489,7 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     const id = await s.add("SLOW work");
     await s.until(() => edited(s, id));
     s.child.kill("SIGINT");
-    await new Promise((resolve) => s.child.once("exit", resolve));
+    assert.equal(await new Promise((resolve) => s.child.once("exit", resolve)), 0);
     const card = await s.card(id);
     assert.equal(card.status, "QUEUED");
     assert.match(card.note, /Waits for a runner/);
@@ -498,6 +498,65 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     await s.until(() => s.db.getJob(id).status === "RUNNING");
     await s.call("POST", `/api/jobs/${id}/message`, { text: "Hurry up" });
     assert.equal((await s.ended(id)).column, "done");
+  });
+
+  test("a run that no runner took waits for the next runner", async () => {
+    const broker = new RunnerBroker(new AgentLimits(new NightshiftDB(":memory:")), 60_000);
+    const poll = { runnerId: "runner-1", agents: ["Pi"], repositories: ["my-app", "other"], onGitHub: [], runs: [] };
+    broker.poll(poll);
+    const first = broker.run({ jobId: "job_00000000", repository: "my-app" }, () => {});
+    const [{ id }] = broker.poll(poll).start;
+    const second = broker.run({ jobId: "job_00000001", repository: "other" }, () => {});
+    const stopped = { usage: [], runnerStopped: true };
+    broker.finish(id, stopped);
+    assert.equal((await first).runnerStopped, true);
+    assert.equal(broker.canRun("other"), false);
+    assert.equal((await second).runnerStopped, true);
+  });
+
+  test("a runner that the user stops still sends a complete result", async (t) => {
+    const s = await setup(t);
+    // The service refuses the first result, as in a restart.
+    const finish = s.broker.finish.bind(s.broker);
+    let refused = 0;
+    s.broker.finish = (id, result) => {
+      if (result.test && (refused += 1) === 1) {
+        s.child.kill("SIGINT");
+        throw new Error("The service restarts");
+      }
+      return finish(id, result);
+    };
+    const id = await s.add("Repair it");
+    const card = await s.ended(id);
+    assert.equal(refused, 2);
+    assert.equal(card.column, "done", card.note);
+  });
+
+  test("a stop during the review of a connector stays", async () => {
+    const db = new NightshiftDB(":memory:");
+    let scheduler;
+    const broker = {
+      onRecoveredResult: () => {},
+      onReady: () => {},
+      canRun: () => true,
+      finishesEarlierRun: () => false,
+      stop: () => {},
+      canReview: () => false,
+      run: async () => ({ usage: [], choices: [], summary: "Fixed.", diff: "+a", changes: { branch: "b", files: [{ path: "a", added: 1, removed: 0 }] }, test: { command: "npm test", passed: true, output: "", durationMs: 1 } }),
+    };
+    const connectors = {
+      statusSummary: () => [{ connector: "openrouter", mode: "sprite_gateway" }],
+      chatCompletion: async () => {
+        scheduler.stopAll();
+        return { content: '{"score":90,"verdict":"PASS","findings":[]}', model: "m", estimatedCostUsd: 0 };
+      },
+    };
+    const jobs = new RepositoryJobs(db, broker, {}, connectors);
+    scheduler = new JobScheduler(db, { list: () => [{ id: "any" }] }, {}, {}, {}, {}, 1, jobs);
+    const { job, donePromise } = scheduler.createAndDispatchJob({ title: "Fix", objective: "Test objective", repository: { name: "my-app" } });
+    assert.equal((await donePromise).status, "NEEDS_MORE_TIME", db.getJob(job.id).error);
+    assert.equal(db.getJob(job.id).place.paused, true);
+    assert.deepEqual(db.listVerificationsForJob(job.id), []);
   });
 
   test("the user can see, pause, and correct the work", async (t) => {

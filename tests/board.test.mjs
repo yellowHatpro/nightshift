@@ -603,6 +603,75 @@ test("the report counts only what is true for each task", () => {
   assert.deepEqual([buildReport(db).tested, buildReport(db).needsYou], [2, 0]);
 });
 
+/** Adds an event with a time in the past. */
+const eventAt = (db, time, event) => db.db.prepare("UPDATE job_events SET created_at = ? WHERE id = ?").run(time, db.appendEvent(event).id);
+
+test("the story of a task tells only what happened to its current change", () => {
+  const { db, scheduler } = setup();
+  const at = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  const has = (title, patch, events) => {
+    const { job } = scheduler.createAndDispatchJob({ title, objective: "Test objective", hold: true, repository: { name: "app" } });
+    db.updateJob(job.id, { agent: "Claude Code", startedAt: at(3), completedAt: at(1), ...patch });
+    events.forEach(([type, message], i) => eventAt(db, at(2 - i / 100), { jobId: job.id, level: "info", type, message: message ?? type }));
+    return job.id;
+  };
+  const find = (id) => buildReport(db).tasks.find((t) => t.id === id);
+  const passed = ["review.passed", "Codex reviewed the change of Claude Code and found no problem."];
+  const failed = ["review.failed", "Codex reviewed the change of Claude Code: A wrong sum."];
+  const done = { status: "COMPLETED" };
+  const open = { status: "NEEDS_ATTENTION", error: "The tests still fail" };
+
+  assert.equal(find(has("Reviewed", done, [passed])).story, "Codex found no problem. The tests passed.");
+  // The review read revision 1, and not this change.
+  assert.equal(find(has("Revised", done, [passed, ["job.revision_requested"]])).story, "The tests passed.");
+  assert.equal(find(has("Moved back", { ...done, startedAt: at(1.5) }, [passed])).story, "The tests passed.");
+  assert.equal(find(has("Repaired", done, [failed])).story, "Codex found a problem. The last change has no review. The tests passed.");
+  assert.equal(find(has("No login", done, [["agent.stopped", "Claude Code had no login or no credit. Codex continued its work."]])).story, "Claude Code had no login or no credit, and Codex continued. The tests passed.");
+  assert.equal(find(has("Retried", done, [["verification.failed"]])).story, "The tests failed one time first. The tests passed.");
+  assert.equal(find(has("Failed", open, [["verification.failed"], ["verification.failed"]])).story, "The tests failed 2 times.");
+  assert.equal(find(has("Broken repair", open, [failed, ["verification.failed"]])).story, "Codex found a problem. Then the tests failed one time.");
+
+  // The report agrees with the board about a task that the user paused or marked as done.
+  const marked = find(has("Marked", { ...open, place: { column: "done", order: 0, held: true } }, []));
+  assert.deepEqual([marked.result, marked.note, marked.story], ["done", undefined, "You marked this task as done."]);
+  assert.equal(find(has("Paused", { status: "NEEDS_MORE_TIME", place: { column: "working", order: 0, held: true, paused: true } }, [])).result, "paused");
+  assert.equal(buildReport(db).paused, 1);
+  assert.match(buildReport(db).markdown, /## Paused\n- \*\*Paused\*\*/);
+});
+
+test("the report knows the last work of a task that waits in the queue again", () => {
+  const { db, scheduler } = setup();
+  const at = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  const has = (title, patch) => {
+    const { job } = scheduler.createAndDispatchJob({ title, objective: "Test objective", hold: true, repository: { name: "app" } });
+    db.updateJob(job.id, patch);
+    return job.id;
+  };
+  const waits = has("Waits", { status: "QUEUED", startedAt: at(40) });
+  const stopped = at(2);
+  eventAt(db, stopped, { jobId: waits, level: "warn", type: "runner.stopped", message: "The runner stopped." });
+  assert.equal(buildReport(db).to, stopped);
+  has("Other", { status: "COMPLETED", startedAt: at(3), completedAt: at(1) });
+  assert.ok(buildReport(db).tasks.some((t) => t.id === waits));
+});
+
+test("no new attempt starts after stop all", async () => {
+  let fail;
+  let runs = 0;
+  const { db, scheduler, add } = setup({ run: () => ((runs += 1) === 1 ? new Promise((_, reject) => (fail = reject)) : undefined) });
+  const { job } = add("Research");
+  await until(() => fail);
+  assert.ok(db.listTasksForJob(job.id)[0].maxAttempts > 1);
+  scheduler.stopAll();
+  fail(new Error("The site did not answer"));
+  await later(50);
+  assert.equal(runs, 1);
+  assert.equal(db.listTasksForJob(job.id)[0].status, "PENDING");
+  scheduler.resumeAll();
+  await until(() => db.getJob(job.id).status === "COMPLETED");
+  assert.equal(runs, 2);
+});
+
 test("stop all also holds the tasks without a repository, and they keep their finished steps", async () => {
   let release;
   let runs = 0;

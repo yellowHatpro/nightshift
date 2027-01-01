@@ -34,7 +34,8 @@ export function Briefing({ version, cards, onOpen }: Props) {
   if (!brief || !report) return <p className="empty">Loading briefing…</p>;
 
   const labels = brief.pendingActions.filter((a) => a.reversibleLabel).map((a) => a.id);
-  const reviews = brief.completedBriefs.filter(({ job }) => job.acceptance === "PENDING_REVIEW" && !report.tasks.some((t) => t.id === job.id));
+  // The user accepts a part together with its goal.
+  const reviews = brief.completedBriefs.filter(({ job }) => !job.goalId && job.acceptance === "PENDING_REVIEW" && !report.tasks.some((t) => t.id === job.id));
   const approvals = brief.pendingActions.length;
   const decide = (send: () => Promise<string[]>) => run(async () => {
     setReceipt("");

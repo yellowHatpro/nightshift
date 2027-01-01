@@ -544,8 +544,14 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
           await wait(3000, run.stop.signal);
         }
       }
+      const sendLast = (last: RunResult) => send("POST", `/api/runner/runs/${request.id}/result`, last);
+      if (run.stop.signal.aborted) {
+        // The work is complete, so a stop of the runner must not lose it.
+        const stopped = { usage: run.usage, runnerStopped: quit.signal.aborted };
+        return sendLast(quit.signal.aborted ? result : stopped).catch(() => sendLast(stopped)).catch(() => undefined);
+      }
       // Nightshift must not wait for this run without an end.
-      await send("POST", `/api/runner/runs/${request.id}/result`, { usage: run.usage, error: "The runner could not send the result. The work is saved on its branch." }).catch(() => undefined);
+      return sendLast({ usage: run.usage, error: "The runner could not send the result. The work is saved on its branch." }).catch(() => undefined);
     })().finally(() => active.delete(request.id)) as Promise<void>;
   };
 

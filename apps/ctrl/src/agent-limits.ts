@@ -7,7 +7,7 @@ import {
 import type { AgentAllowance, NightshiftDB } from "./db.js";
 
 const HOUR_MS = 60 * 60 * 1000;
-export const WINDOWS = { fiveHours: 5 * HOUR_MS, week: 7 * 24 * HOUR_MS } as const;
+const WINDOWS = { fiveHours: 5 * HOUR_MS, week: 7 * 24 * HOUR_MS } as const;
 /** The wait when an agent is at its limit but does not say when the limit ends. */
 const UNKNOWN_LIMIT_MS = HOUR_MS;
 
