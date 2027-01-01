@@ -5,6 +5,8 @@ import process from "node:process";
 import { cleanEnv, runCommand } from "./process.js";
 
 const MAX_DIFF = 200_000;
+/** Only branches of Nightshift can be added to a copy. */
+const JOB_BRANCH = /^nightshift\/job_[0-9a-f]{8}$/;
 
 export interface Repository {
   name: string;
@@ -58,6 +60,7 @@ export class Workspace {
   readonly branch: string;
   private readonly base: string;
   private readonly inCopy: string[];
+  private isNewBranch = false;
 
   constructor(
     private readonly repo: Repository,
@@ -112,8 +115,48 @@ export class Workspace {
       const start = await this.inRepo("rev-parse", "--verify", `${startFrom ?? "HEAD"}^{commit}`);
       await this.inRepo("worktree", "add", "-b", this.branch, this.folder, start);
       await this.inRepo("update-ref", this.base, start);
+      this.isNewBranch = true;
     }
     return true;
+  }
+
+  /**
+   * Adds the work of other branches, and returns the files that have a conflict.
+   * The conflict marks go into the commit, so that an agent can see and repair them, also in a later run.
+   * With `asStart`, the changes of this job do not include the added work.
+   */
+  async merge(branches: string[], asStart: boolean): Promise<string[]> {
+    const conflicts: string[] = [];
+    for (const branch of branches) {
+      if (!JOB_BRANCH.test(branch)) throw new Error("Nightshift can add only its own branches");
+      try {
+        await git([...this.inCopy, "-c", "merge.conflictStyle=merge", "merge", "--quiet", "--no-edit", branch], this.folder);
+      } catch (err) {
+        const files = (await git([...this.inCopy, "diff", "--name-only", "--diff-filter=U", "-z"], this.folder)).split("\0").filter(Boolean);
+        // Without a conflict, Git could not do the merge, for example because the branch is on a different computer.
+        if (files.length === 0) throw err;
+        conflicts.push(...files);
+        await git([...this.inCopy, "add", "--all"], this.folder);
+        await git([...this.inCopy, "commit", "--quiet", "--no-verify", "-m", `Add ${branch}`], this.folder);
+      }
+    }
+    if (asStart && this.isNewBranch) await this.inRepo("update-ref", this.base, `refs/heads/${this.branch}`);
+    return [...new Set([...conflicts, ...(await this.conflicts())])];
+  }
+
+  /** The files of the branch that still have conflict marks from merge(). */
+  async conflicts(): Promise<string[]> {
+    const branch = `refs/heads/${this.branch}`;
+    // Git ends with an error when it finds nothing.
+    const found = await this.inRepo("grep", "-l", "-z", "-E", "^>{7} nightshift/job_[0-9a-f]{8}", branch, "--").catch(() => "");
+    return found.split("\0").filter(Boolean).map((file) => file.slice(branch.length + 1));
+  }
+
+  /** Removes the copy and its branch, so nothing of the run stays. Only for a run that must not change code. */
+  async discard(): Promise<void> {
+    await this.close();
+    await this.inRepo("branch", "-D", this.branch);
+    await this.inRepo("update-ref", "-d", this.base);
   }
 
   /** Commits all changes to the branch of the job. */

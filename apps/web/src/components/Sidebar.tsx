@@ -1,5 +1,5 @@
 import { Sunrise, BookText, Bot, ChevronDown, FileText, FolderGit2, PanelLeft, Play, Plus, Search, Settings2, SquareKanban } from "lucide-react";
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { api, type Board, type BoardCard, type BoardColumn, type Health } from "../api";
 import { cardsIn, COLUMNS, Count, duration, MOD, Sign, signOf, SourceMark, startsNext, tokens, useAction, workedMs } from "../ui";
 import { ProjectSwitcher, type ProjectItem } from "./ProjectSwitcher";
@@ -38,6 +38,10 @@ interface SidebarProps {
 export function Sidebar(props: SidebarProps) {
   const { board, cards, projects, selectedProjectKey, health } = props;
   const totalCards = board?.cards.length ?? 0;
+  // The mark stays at the last page while a task is open.
+  const [at, setAt] = useState(0);
+  const index = PAGES.findIndex((p) => p.key === props.page);
+  if (index >= 0 && index !== at) setAt(index);
   const doneCards = board?.cards.filter((c) => c.status === "COMPLETED").length ?? 0;
 
   return (
@@ -67,6 +71,7 @@ export function Sidebar(props: SidebarProps) {
       />
 
       <nav aria-label="Pages">
+        <i className="nav-mark" hidden={!props.page} style={{ "--at": at } as CSSProperties} />
         {PAGES.map(({ key, label, icon: Icon }) => (
           <button key={key} type="button" className="item" aria-current={props.page === key ? "page" : undefined} onClick={() => props.onPage(key)}>
             <Icon size={16} /> {label} <Count n={toDo(key, cards)} live={key === "tasks"} />
@@ -106,7 +111,7 @@ export function Sidebar(props: SidebarProps) {
 export function toDo(page: Page, cards: BoardCard[]): number {
   if (page === "tasks") return cards.filter((c) => c.column === "working").length;
   if (page !== "briefing") return 0;
-  return cards.filter((c) => c.actions.length > 0 || (c.status === "COMPLETED" && c.acceptance === "PENDING_REVIEW")).length;
+  return cards.filter((c) => c.actions.length > 0 || (c.status === "COMPLETED" && !c.goal && c.acceptance === "PENDING_REVIEW")).length;
 }
 
 function Moon() {
@@ -162,17 +167,20 @@ function Group({ column, groupCards, now, openId, onOpen }: SidebarProps & { col
           </button>
         )}
       </h2>
-      {open &&
-        groupCards.map((c) => (
-          <button key={c.id} type="button" className="item" title={c.title} aria-current={openId === c.id ? "page" : undefined} onClick={() => onOpen(c.id)}>
-            <SourceMark name={c.source} />
-            <span className="item-text">
-              {c.title} {c.column === "working" && c.steps.current && <small>{c.steps.current}</small>}
-            </span>
-            {c.startedAt && c.column !== "tonight" && !startsNext(c) && <time>{duration(workedMs(c, now))}</time>}
-            <Sign state={signOf(c)} />
-          </button>
-        ))}
+      <div className={`group-items ${open ? "" : "is-closed"}`} inert={!open}>
+        <div>
+          {groupCards.map((c) => (
+            <button key={c.id} type="button" className="item" title={c.title} aria-current={openId === c.id ? "page" : undefined} onClick={() => onOpen(c.id)}>
+              <SourceMark name={c.source} />
+              <span className="item-text">
+                {c.title} {c.column === "working" && c.steps.current && <small>{c.steps.current}</small>}
+              </span>
+              {c.startedAt && c.column !== "tonight" && !startsNext(c) && <time>{duration(workedMs(c, now))}</time>}
+              <Sign state={signOf(c)} />
+            </button>
+          ))}
+        </div>
+      </div>
     </section>
   );
 }

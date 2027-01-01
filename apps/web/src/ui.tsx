@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { BoardCard, BoardColumn } from "./api";
+import { useModal } from "./components/Presence";
 import { agentLogo, Logo } from "./logos";
 
 export const COLUMNS: Array<{ key: BoardColumn; title: string; empty: string }> = [
@@ -21,12 +22,10 @@ export const MOD = /mac|iphone|ipad/i.test(navigator.platform) ? "⌘" : "Ctrl "
 /** A native modal dialog. The browser handles focus and the Escape key. */
 export function Modal(props: { title: string; className?: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  useModal(ref);
   useEffect(() => {
-    const dialog = ref.current!;
-    if (!dialog.open) dialog.showModal();
     // Start in the first field, not on the Close button.
-    dialog.querySelector<HTMLElement>("form :is(input, textarea)")?.focus();
-    return () => dialog.close();
+    ref.current!.querySelector<HTMLElement>("form :is(input, textarea)")?.focus();
   }, []);
   return (
     <dialog
@@ -124,11 +123,11 @@ export function Sign({ state }: { state: BoardColumn | "failed" }) {
   return state === "working" ? <Spinner /> : <i className={`sign sign-${state}`} />;
 }
 
-export const isFailed = (card: BoardCard) => card.column !== "done" && (card.status === "FAILED" || card.status === "NEEDS_ATTENTION");
+export const isFailed = (card: Pick<BoardCard, "column" | "status">) => card.column !== "done" && (card.status === "FAILED" || card.status === "NEEDS_ATTENTION");
 /** True when the user moved the task to Working and it waits for a free place. */
-export const startsNext = (card: BoardCard) => card.column === "working" && card.status === "QUEUED";
+export const startsNext = (card: Pick<BoardCard, "column" | "status">) => card.column === "working" && card.status === "QUEUED";
 
-export const signOf = (card: BoardCard) => (isFailed(card) ? "failed" : startsNext(card) ? "tonight" : card.column);
+export const signOf = (card: Pick<BoardCard, "column" | "status">) => (isFailed(card) ? "failed" : startsNext(card) ? "tonight" : card.column);
 
 function label(card: BoardCard): string {
   if (isFailed(card)) return "Failed";

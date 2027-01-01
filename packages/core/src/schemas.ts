@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GoalSchema } from "./goal.js";
 import { ChangeSetSchema, PullRequestSchema, REPOSITORY_NAME } from "./runner.js";
 
 export const RiskLevelSchema = z.enum([
@@ -208,6 +209,10 @@ export const CreateJobInputSchema = z.object({
   externalRef: ExternalRefSchema.optional(),
   /** When true, the job waits on the board until the user starts the night. */
   hold: z.boolean().optional(),
+  /** The agent that works first. At its limit, the other agents continue. */
+  preferredAgent: z.string().min(1).max(40).optional(),
+  /** A large goal. An agent divides it into parts first, and the user approves the plan. */
+  goal: z.boolean().optional(),
 });
 export type CreateJobInput = z.infer<typeof CreateJobInputSchema>;
 
@@ -241,6 +246,14 @@ export const JobSchema = z.object({
   choices: z.array(ChoiceSchema).default([]),
   queuedAt: z.string().optional(),
   repository: JobRepositorySchema.optional(),
+  /** The agent that the user selected to work first. */
+  preferredAgent: z.string().optional(),
+  /** Set when this job is a large goal. Its last run combines the work of its parts. */
+  goal: GoalSchema.optional(),
+  /** The goal that this job is a part of. */
+  goalId: z.string().optional(),
+  /** The jobs that must be complete before this one can start. */
+  after: z.array(z.string()).optional(),
   /** The agent that did the last run in the repository. */
   agent: z.string().optional(),
   /** What the last run changed in the repository. */

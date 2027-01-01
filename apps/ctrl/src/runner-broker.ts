@@ -10,6 +10,10 @@ interface Run {
   request: RunRequest;
   /** The runner that does the work. Not set until a runner takes the run. */
   runnerId?: string;
+  /** The agent that the user selected, or the agent that must continue its own work. */
+  prefer?: string;
+  /** The agent that starts the run. The progress has the agent that works now. */
+  agent?: string;
   progress?: Progress;
   onProgress: (progress: Progress) => void;
   resolve: (result: RunResult) => void;
@@ -23,7 +27,10 @@ interface OpenOrder {
   settle: (result: PullRequestResult) => void;
 }
 
-type Runner = Pick<RunnerPoll, "agents" | "repositories" | "onGitHub"> & { seenAt: number };
+type Runner = Pick<RunnerPoll, "agents" | "repositories" | "onGitHub" | "can"> & { seenAt: number };
+
+const knowsGoals = ({ can }: Pick<Runner, "can">) => can.includes("goals");
+const needsGoals = (request: RunRequest) => Boolean(request.mode || request.merge?.length);
 
 const newId = (kind: string) => `${kind}_${crypto.randomBytes(8).toString("hex")}`;
 
@@ -80,15 +87,27 @@ export class RunnerBroker {
   }
 
   /** True when a runner offers the repository, and one of its agents is not at a limit. */
-  canRun(repository: string): boolean {
+  canRun(repository: string, goals = false): boolean {
     this.dropLostRunners();
-    return this.runnersFor(repository).some((r) => r.agents.some((a) => !this.pausedState(a)));
+    return this.runnersFor(repository).some((r) => (!goals || knowsGoals(r)) && r.agents.some((a) => this.limits.isOn(a) && !this.pausedState(a)));
+  }
+
+  /** True when runners offer the repository, but all of them are too old to plan a goal or to combine its parts. */
+  tooOldForGoals(repository: string): boolean {
+    const runners = this.runnersFor(repository);
+    return runners.length > 0 && !runners.some(knowsGoals);
   }
 
   /** When the first agent for this repository can work again. Undefined when no runner offers it, or when an agent can work now. */
   waitsUntil(repository: string): string | undefined {
-    const times = this.runnersFor(repository).flatMap((r) => r.agents.map((a) => this.pausedState(a)?.until));
+    const times = this.runnersFor(repository).flatMap((r) => r.agents.filter((a) => this.limits.isOn(a)).map((a) => this.pausedState(a)?.until));
     return times.length > 0 && times.every((t) => t !== undefined) ? times.sort()[0] : undefined;
+  }
+
+  /** True when runners offer the repository, but the user turned off all their agents. */
+  allOff(repository: string): boolean {
+    const agents = this.runnersFor(repository).flatMap((r) => r.agents);
+    return agents.length > 0 && !agents.some((a) => this.limits.isOn(a));
   }
 
   agents(): AgentState[] {
@@ -96,10 +115,10 @@ export class RunnerBroker {
   }
 
   /** Waits for a runner to take the work and to finish it. */
-  run(request: Omit<RunRequest, "id">, onProgress: Run["onProgress"]): Promise<RunResult> {
+  run(request: Omit<RunRequest, "id" | "agents">, onProgress: Run["onProgress"], prefer?: string): Promise<RunResult> {
     const id = newId("run");
     return new Promise((resolve, reject) => {
-      this.runs.set(id, { request: { ...request, id }, onProgress, resolve, reject });
+      this.runs.set(id, { request: { ...request, id }, prefer, onProgress, resolve, reject });
     });
   }
 
@@ -113,8 +132,8 @@ export class RunnerBroker {
     for (const id of [...this.stopped.keys()].slice(0, -100)) this.stopped.delete(id);
   }
 
-  poll({ runnerId, agents, repositories, onGitHub, runs }: RunnerPoll): RunnerOrders {
-    this.runners.set(runnerId, { agents, repositories, onGitHub, seenAt: Date.now() });
+  poll({ runnerId, agents, repositories, onGitHub, can = [], runs }: RunnerPoll): RunnerOrders {
+    this.runners.set(runnerId, { agents, repositories, onGitHub, can, seenAt: Date.now() });
     const stop: string[] = [];
     for (const progress of runs) {
       const run = this.runs.get(progress.id);
@@ -132,25 +151,14 @@ export class RunnerBroker {
       return [{ agent, why: state.why === "limit" ? ("limit" as const) : ("allowance" as const) }];
     });
     const start: RunRequest[] = [];
-    const primaryAgent = agents.find((a) => !this.pausedState(a));
     for (const run of this.runs.values()) {
       if (run.runnerId || !repositories.includes(run.request.repository)) continue;
-      if (this.governor && primaryAgent) {
-        const eff = this.governor.effectiveWindowsFor(primaryAgent);
-        const cap = eff.fiveHours?.usableMax ?? eff.week?.usableMax;
-        const estimatedTokens = cap !== undefined ? Math.min(500, Math.max(100, Math.floor(cap * 0.1))) : 500;
-        const check = this.governor.tryReserve(
-          {
-            jobId: run.request.jobId,
-            agent: primaryAgent,
-            phase: "execution",
-            estimatedTokens,
-            estimatedCostUsd: 0,
-          },
-          this.tokensInProgress(primaryAgent),
-        );
-        if (!check.allowed) continue;
-      }
+      if (needsGoals(run.request) && !knowsGoals({ can })) continue;
+      const order = this.agentOrder(agents, run.prefer);
+      const first = order.find((agent) => !this.pausedState(agent) && this.reserve(run.request.jobId, agent));
+      if (!first) continue;
+      run.agent = first;
+      run.request.agents = [first, ...order.filter((agent) => agent !== first)];
       run.runnerId = runnerId;
       this.db?.saveActiveRun(run.request.id, run.request.jobId, runnerId);
       start.push(run.request);
@@ -163,7 +171,7 @@ export class RunnerBroker {
     }
     const busy = runs.length > 0 || start.length > 0 || pullRequests.length > 0;
     const nextPollMs = busy ? Math.min(2_000, this.idlePollMs) : this.idlePollMs;
-    return { start, stop, paused, pullRequests, nextPollMs };
+    return { start, stop, paused, off: agents.filter((a) => !this.limits.isOn(a)), pullRequests, nextPollMs };
   }
 
   finish(id: string, result: RunResult): boolean {
@@ -211,6 +219,25 @@ export class RunnerBroker {
     return Boolean(open);
   }
 
+  /**
+   * The agents that are on, in the order in which they work on one run.
+   * The selected agent is first. Then a free agent comes before a busy one, so that tasks go to different agents.
+   */
+  private agentOrder(agents: string[], prefer?: string): string[] {
+    const tasks = (agent: string) => [...this.runs.values()].filter((r) => r.runnerId && (r.progress?.agent ?? r.agent) === agent).length;
+    const rank = (agent: string) => (agent === prefer ? -1 : tasks(agent));
+    return this.limits.inOrder(agents.filter((a) => this.limits.isOn(a))).sort((a, b) => rank(a) - rank(b));
+  }
+
+  /** Reserves tokens for a new run. False when the run would cross a limit of the user. */
+  private reserve(jobId: string, agent: string): boolean {
+    if (!this.governor) return true;
+    const eff = this.governor.effectiveWindowsFor(agent);
+    const cap = eff.fiveHours?.usableMax ?? eff.week?.usableMax;
+    const estimatedTokens = cap !== undefined ? Math.min(500, Math.max(100, Math.floor(cap * 0.1))) : 500;
+    return this.governor.tryReserve({ jobId, agent, phase: "execution", estimatedTokens, estimatedCostUsd: 0 }, this.tokensInProgress(agent)).allowed;
+  }
+
   private pausedState(agent: string): AgentState["paused"] {
     const reserved = this.governor?.reservedTokensFor(agent) ?? 0;
     return this.limits.paused(agent, this.tokensInProgress(agent) + reserved);
@@ -232,6 +259,12 @@ export class RunnerBroker {
     return sorted ? all.sort() : all;
   }
 
+  /** Starts the tasks that wait, after the user turned an agent on or off. */
+  agentsChanged(): void {
+    this.ready = "";
+    this.checkReady();
+  }
+
   private checkReady(): void {
     const folders = this.repositories();
     const offered = folders.join("\n");
@@ -240,7 +273,7 @@ export class RunnerBroker {
       this.offeredFolders = offered;
       this.db?.events.emit("change");
     }
-    const now = folders.filter((r) => this.canRun(r)).join("\n");
+    const now = folders.filter((r) => this.canRun(r)).map((r) => `${r} ${this.canRun(r, true)}`).join("\n");
     if (now === this.ready) return;
     this.ready = now;
     for (const handler of this.readyHandlers) handler();

@@ -4,6 +4,20 @@
 
 Nightshift is a general-purpose autonomous execution platform. Its core abstraction is a **Job**, not a conversation: a user declares an objective, budget, connector permissions, and approval policy; Nightshift decomposes it into a bounded task DAG, executes work across an isolated **Two-Sprite** architecture on Fly.io Sprites, checkpoints state before write tasks, verifies outputs with deterministic checks + an independent critic, and shows everything on one live **board**.
 
+## Install
+
+In Terminal, on the computer that has your projects. Replace the address with your Nightshift:
+
+```bash
+curl -fsSL https://example.com/install | sh
+```
+
+Then, in a project folder:
+
+```bash
+nightshift runner
+```
+
 ---
 
 ## Architecture (Two-Sprite Trust Boundary)
@@ -55,10 +69,14 @@ Tasks run in parallel by priority. One place is kept for short tasks, and a task
 The **runner** lets Nightshift change real code with a coding agent on your computer:
 
 ```bash
-npm install -g ./apps/cli   # Once, after `npm run build`
 cd ~/code/my-app
-nightshift runner --agent opencode   # Leave this window open at night
+nightshift runner   # Leave this window open at night
 ```
+
+- First, [install it](#install). The board shows the command with your address.
+- Your Nightshift builds this file itself, so the command always fits its version. To update, run the same command again.
+- It needs Node.js 22 or newer.
+- Everyone who can open your Nightshift can download the file. It has only the code of this repository.
 
 | `--agent` | Agent | Sandbox | Cost limit |
 | :--- | :--- | :--- | :--- |
@@ -69,7 +87,11 @@ nightshift runner --agent opencode   # Leave this window open at night
 
 To select a model, add it after `=`, for example `--agent pi=openrouter/<model>`. The card shows which agent did the work.
 
-**More than one agent:** Use `--agent` again, for example `--agent claude --agent pi`. The first agent works first. When it reaches a limit, or has no login, the next one continues in the same copy. When all agents are at a limit, the task waits and continues by itself.
+**More than one agent:** Use `--agent` again, for example `--agent claude --agent pi`. Each free agent takes a task, so tasks at the same time go to different agents. When an agent reaches a limit, or has no login, the next one continues in the same copy. It also gets the last steps of the first agent. When all agents are at a limit, the task waits and continues by itself.
+
+**Select the agents:** On the **Agents** page, you can turn an agent on or off, and set which one is first. You can also select an agent for one task. An agent that you turn off finishes its current task, but gets no new one.
+
+**Large goals:** In **Create task**, select a project, then select **Large goal**. An agent reads the code and makes a plan with up to 8 parts. Open the goal on the board to leave out parts, to ask for a different plan, or to approve it. Each part is then a task, and different agents can do the parts at the same time. A part that needs another part waits for it, and starts from its branch. At the end, the runner combines all parts on the branch of the goal and runs the tests again. If parts do not fit together, an agent repairs them. All parts must run on the same computer, because the branches are there. Use a goal only for large work, because a plan and more agents use more tokens.
 
 **Allowance:** The **Agents** page shows the tokens that each agent used in the last 5 hours and 7 days. Set an allowance there to keep a part of your plan for the day. The numbers come from the agents, and they include only work for Nightshift.
 
@@ -101,10 +123,9 @@ All workflows run on the **same DAG engine** using declarative JSON packs in `ca
 Nightshift is **headless-first**: the Web UI is one Kanban board, while day-to-day delegation happens in plain English inside whichever coding agent you already use.
 
 ### 1. Connect the MCP Server (`apps/mcp`)
-After building the workspaces, sign in and configure installed clients. Replace the example origin with your control service.
+After you [install Nightshift](#install), connect your agents:
 
 ```bash
-nightshift login --url https://example.com
 nightshift setup-mcp --install
 nightshift doctor
 ```

@@ -1,15 +1,17 @@
-import { ExternalLink, X } from "lucide-react";
+import { ExternalLink, SignalHigh, SignalLow, SignalMedium, Target, X } from "lucide-react";
 import { useState, type ComponentProps, type FormEvent } from "react";
 import { api, type BoardCard, type Choice, type Priority } from "../api";
 import { LineCount } from "./Diff";
-import { clock, duration, isFailed, minutes, shortReason, startsNext, SourceMark, Spinner, useAction, workedMs } from "../ui";
+import { clock, duration, isFailed, minutes, shortReason, Sign, signOf, startsNext, SourceMark, Spinner, useAction, workedMs } from "../ui";
 
 const PRIORITY_LABEL: Record<Priority, string> = { high: "High priority", normal: "Normal priority", low: "Low priority" };
+const PRIORITY_ICON = { high: SignalHigh, normal: SignalMedium, low: SignalLow };
 
-/** Says where an action goes, for example "GitHub, owner/name". */
-function destination(target: string): string {
+/** Says where an action goes, for example "GitHub, owner/name". It is empty when the card already names that repository. */
+function destination(target: string, shown?: string): string {
   const [connector = "", , endpoint = ""] = target.split(" ");
   const repo = /^\/repos\/([^/]+\/[^/]+)/.exec(endpoint)?.[1];
+  if (repo && (repo === shown || repo.split("/")[1] === shown)) return "";
   const name = connector === "github" ? "GitHub" : connector;
   return repo ? `${name}, ${repo}` : name;
 }
@@ -26,24 +28,44 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
   const working = card.column === "working" && !startsNext(card);
   const failed = isFailed(card);
   const started = card.startedAt && card.column !== "tonight" && !startsNext(card);
+  const waiting = card.status === "READY" || card.status === "QUEUED";
+  // The number of an issue goes to the small line, so the title starts with its meaning.
+  const [, issue, title = card.title] = /^(#\d+)\s+(.+)$/s.exec(card.title) ?? [];
   // A narrow card cuts the end of this line, so the most important part comes first.
   const about = [
-    card.priority !== "normal" && ["tonight", "working"].includes(card.column) && PRIORITY_LABEL[card.priority],
+    !waiting && card.priority !== "normal" && ["tonight", "working"].includes(card.column) && PRIORITY_LABEL[card.priority],
     card.revision > 1 && `Rev ${card.revision}`,
-    card.status === "COMPLETED" && (card.acceptance === "ACCEPTED" ? "Accepted" : "To review"),
-    card.steps.total > 0 && card.status !== "COMPLETED" && `${card.steps.done}/${card.steps.total} steps`,
+    card.status === "COMPLETED" && !card.goal && (card.acceptance === "ACCEPTED" ? "Accepted" : "To review"),
+    card.parts?.length ? `${card.parts.filter((p) => p.column === "done").length}/${card.parts.length} parts` : card.steps.total > 0 && card.status !== "COMPLETED" && `${card.steps.done}/${card.steps.total} steps`,
     card.sample && card.steps.done > 0 && "Sample result",
-    card.agent,
-    card.repository ?? card.source,
+    waiting ? card.preferredAgent : card.agent,
   ].filter(Boolean);
   return (
     <article className="card">
-      <h3>
+      <p className="card-from">
         <SourceMark name={card.source} />
-        <button type="button" className="card-open" onClick={onOpen} {...handle}>
-          {card.title}
+        <span>{card.repository ?? card.source}</span>
+        {issue && <span className="card-issue">{issue}</span>}
+      </p>
+      <h3>
+        <button type="button" className="card-open" title={card.title} onClick={onOpen} {...handle}>
+          {title}
         </button>
       </h3>
+      {card.goal && (
+        <p className="card-goal" title={`Part of the goal: ${card.goal.title}`}>
+          <Target size={12} /> <span>{card.goal.title}</span> <b>{card.goal.done}/{card.goal.total}</b>
+        </p>
+      )}
+      {card.parts && card.parts.length > 0 && (
+        <ol className="card-parts">
+          {card.parts.map((p) => (
+            <li key={p.id}>
+              <Sign state={signOf(p)} /> <span>{p.title}</span>
+            </li>
+          ))}
+        </ol>
+      )}
       {working && (
         <p className="card-note card-now">
           <Spinner /> {card.steps.current ?? (card.steps.total ? "Prepares the next step" : "Reads the task and makes a plan")}
@@ -61,8 +83,9 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
             (card.checks.passed === card.checks.total ? <span className="good">Tests passed</span> : <span className="bad">Tests failed</span>)}
         </p>
       )}
-      <CardActions card={card} />
+      <CardActions card={card} onCard />
       <p className="card-about">
+        {waiting && <PriorityPicker card={card} />}
         <span>{about.join(" · ")}</span>
         <time title={started ? "Time used" : "Time limit"}>{started ? duration(workedMs(card, now)) : minutes(card.timeLimitSec)}</time>
       </p>
@@ -70,17 +93,46 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
   );
 }
 
-/** The decisions that the user can make for a task. The card and the detail view both show them. */
-export function CardActions({ card }: { card: BoardCard }) {
+/** Shows the priority of a waiting task. The user can change it here. */
+function PriorityPicker({ card }: { card: BoardCard }) {
+  const { busy, error, run } = useAction();
+  const Icon = PRIORITY_ICON[card.priority];
+  return (
+    <label className={`priority priority-${card.priority}`} title={error || "Change the priority"}>
+      <Icon size={14} />
+      <select
+        aria-label={`Priority of ${card.title}`}
+        aria-invalid={error ? true : undefined}
+        value={card.priority}
+        disabled={busy}
+        onChange={(e) => run(() => api.setPriority(card.id, e.target.value as Priority))}
+      >
+        {(["high", "normal", "low"] as const).map((p) => (
+          <option key={p} value={p}>
+            {PRIORITY_LABEL[p].replace(" priority", "")}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/**
+ * The decisions that the user can make for a task. The card and the detail view both show them.
+ * On a card, the priority is in the last line, and the remove button is in the corner.
+ */
+export function CardActions({ card, onCard = false }: { card: BoardCard; onCard?: boolean }) {
   const { busy, error, run } = useAction();
   const canContinue = card.column !== "done" && ["FAILED", "NEEDS_ATTENTION", "NEEDS_MORE_TIME"].includes(card.status);
   // Review the choices when the work is complete.
   const choice = card.status === "COMPLETED" ? card.choices.find((c) => c.review === "open") : undefined;
-  const waitsForPlan = card.status === "AWAITING_PLAN_APPROVAL";
+  // The page of a goal shows its plan with its own buttons.
+  const waitsForPlan = card.status === "AWAITING_PLAN_APPROVAL" && (onCard || !card.parts);
   const waitsForNight = card.status === "READY" || card.status === "QUEUED";
   // A choice comes first. The other decisions can depend on it.
   const action = choice ? undefined : card.actions[0];
-  const needsHumanReview = card.status === "COMPLETED" && !choice && !action && card.acceptance !== "ACCEPTED";
+  const goesTo = action && destination(action.target, onCard ? card.repository : undefined);
+  const needsHumanReview = card.status === "COMPLETED" && !card.goal && !choice && !action && card.acceptance !== "ACCEPTED";
 
   const { pullRequest } = card;
   // These files run on GitHub when the branch arrives there.
@@ -95,9 +147,12 @@ export function CardActions({ card }: { card: BoardCard }) {
         <>
           <p className="decision">
             <b>{action.title}</b>
-            <span>
-              {destination(action.target)}. {!action.easyToUndo && "Not easy to undo."}
-            </span>
+            {(goesTo || !action.easyToUndo) && (
+              <span>
+                {goesTo && `${goesTo}. `}
+                {!action.easyToUndo && "Not easy to undo."}
+              </span>
+            )}
           </p>
           <div className="buttons">
             <button type="button" className="button button-strong" disabled={busy} onClick={() => run(() => api.decideAction(action.id, "approve"))}>
@@ -139,8 +194,20 @@ export function CardActions({ card }: { card: BoardCard }) {
           </button>
         </div>
       )}
-      {waitsForNight && (
-        <div className="buttons buttons-row on-hover">
+      {waitsForNight && onCard && (
+        <button
+          type="button"
+          className="icon-button card-remove"
+          aria-label={`Remove ${card.title}`}
+          title="Remove"
+          disabled={busy}
+          onClick={() => run(() => api.cancelJob(card.id))}
+        >
+          <X size={14} />
+        </button>
+      )}
+      {waitsForNight && !onCard && (
+        <div className="buttons buttons-row">
           <select
             className="button"
             aria-label={`Priority of ${card.title}`}

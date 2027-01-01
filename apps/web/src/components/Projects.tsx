@@ -1,3 +1,4 @@
+import { Presence } from "./Presence";
 import { useState } from "react";
 import { Laptop } from "lucide-react";
 import { RunnerSetup } from "./RunnerSetup";
@@ -107,7 +108,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
                     onChange={() => toggleAutoLabel(p)}
                   />
                   <small>
-                    Auto-apply reversible <code>{p.workspace.policy.triagedLabel}</code> label only
+                    Add the <code>{p.workspace.policy.triagedLabel}</code> label automatically
                   </small>
                 </label>
               )}
@@ -155,10 +156,10 @@ export function ProjectsPage(props: ProjectsPageProps) {
           ))}
         </div>
       )}
-      {setup && (
+      <Presence>{setup && (
         <ConnectComputer project={setup} repositories={repositories}
           onLink={(name) => link(setup, name)} onClose={() => setSetupKey(undefined)} />
-      )}
+      )}</Presence>
     </div>
   );
 }

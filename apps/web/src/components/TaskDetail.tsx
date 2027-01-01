@@ -1,8 +1,10 @@
 import { ChevronRight, ExternalLink, FileText } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type BoardCard, type JobDetail } from "../api";
+import { api, type BoardCard, type JobDetail, type AgentState } from "../api";
+import { AgentOptions } from "./Controls";
 import { clock, duration, minutes, shortReason, Sign, SourceMark, Status, useAction, tokens, workedMs } from "../ui";
 import { CardActions } from "./Card";
+import { Plan } from "./Plan";
 import { Diff } from "./Diff";
 import { Markdown } from "./Markdown";
 
@@ -19,7 +21,21 @@ const STEP: Record<string, { label: string; sign: "tonight" | "working" | "done"
 const STOPPED = { limit: "Stopped at the limit of its plan", allowance: "Stopped at your allowance", access: "Had no login or no credit" };
 
 /** The full record of one task, in its own tab. `version` changes when the board changes, which loads the record again. */
-export function TaskDetail({ card, now, version }: { card: BoardCard; now: number; version: number }) {
+/** The agent of a task. The user can select it while the task is not in progress. */
+function AgentPicker({ card, agents }: { card: BoardCard; agents: AgentState[] }) {
+  const { busy, error, run } = useAction();
+  const now = card.agent && card.agent !== card.preferredAgent ? card.agent : undefined;
+  if (card.column === "working" || card.column === "done" || agents.length < 2) return <dd>{card.agent ?? card.preferredAgent ?? "Any agent"}</dd>;
+  return (
+    <dd title={error || (now ? `The last agent was ${now}` : undefined)}>
+      <select className="facts-select" aria-label="Agent" value={card.preferredAgent ?? ""} disabled={busy} onChange={(e) => run(() => api.setPreferredAgent(card.id, e.target.value || null))}>
+        <AgentOptions agents={agents} selected={card.preferredAgent} />
+      </select>
+    </dd>
+  );
+}
+
+export function TaskDetail({ card, agents, now, version, onOpen }: { card: BoardCard; agents: AgentState[]; now: number; version: number; onOpen: (id: string) => void }) {
   const [detail, setDetail] = useState<JobDetail>();
   const load = useAction();
   const stop = useAction();
@@ -55,6 +71,7 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
             </p>
           )}
           <CardActions card={card} />
+          {detail?.job.goal && <Plan job={detail.job} card={card} onOpen={onOpen} />}
           {detail ? <TaskDescription job={detail.job} /> : <p>Loading the task…</p>}
           {detail?.job.error ? (
             <p className="prose bad">{shortReason(detail.job.error)}</p>
@@ -211,6 +228,16 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
           <dd>
             <Status card={card} />
           </dd>
+          {card.goal && (
+            <>
+              <dt>Goal</dt>
+              <dd>
+                <button type="button" className="facts-link" title={card.goal.title} onClick={() => onOpen(card.goal!.id)}>
+                  {card.goal.title}
+                </button>
+              </dd>
+            </>
+          )}
           <dt>Revision</dt>
           <dd>Rev {card.revision}</dd>
           <dt>Review</dt>
@@ -219,6 +246,8 @@ export function TaskDetail({ card, now, version }: { card: BoardCard; now: numbe
             <>
               <dt>Repository</dt>
               <dd>{card.repository}</dd>
+              <dt>Agent</dt>
+              <AgentPicker card={card} agents={agents} />
             </>
           )}
           {card.changes && (

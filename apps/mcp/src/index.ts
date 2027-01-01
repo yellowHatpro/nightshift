@@ -50,6 +50,11 @@ const TOOLS = [
                 description:
                   "Set this when the task changes code in a Git repository on the user's computer. Use the folder name only, for example my-app. The user must run `nightshift runner --agent <claude|codex|opencode|pi>` in that folder. The result is a tested branch, and nothing is pushed.",
               },
+              goal: {
+                type: "boolean",
+                description:
+                  "Set true for a large goal that needs more than one agent. Needs a repository. An agent makes a plan with parts now, and the user approves it on the board before the night. Do not set it for a small task.",
+              },
               domainHint: {
                 type: "string",
                 enum: ["engineering", "research", "content"],
@@ -303,7 +308,9 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
           simulateFailureOnce: Boolean(j.simulateFailureOnce),
           priority: j.priority,
           source: clientName || undefined,
-          hold: args.startNow !== true,
+          goal: j.goal === true || undefined,
+          // The plan is made now, so that the user can approve it before the night.
+          hold: args.startNow !== true && j.goal !== true,
           constraints: {
             maxBudgetUsd: typeof j.maxBudgetUsd === "number" ? j.maxBudgetUsd : 1.5,
             maxDurationSec:
@@ -321,6 +328,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         dispatchedCount: created.length,
         nextStep:
           (missing.length > 0 ? `No runner offers ${missing.join(", ")}. Tell the user to run "nightshift runner" in that folder. ` : "") +
+          (jobs.some((j) => j.goal === true) ? "An agent makes the plan for each goal now. Ask the user to approve it on the board. " : "") +
           (args.startNow === true
             ? "The tasks started."
             : "Show this list to the user. When they agree, call nightshift_start_night."),

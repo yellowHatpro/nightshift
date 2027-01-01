@@ -51,7 +51,7 @@ function printHelp(): void {
 
 Usage:
   nightshift run "<objective>" [--title "..."] [--repo <name>] [--domain engineering|research|content] [--budget 1.5] [--approve-plan] [--hold] [--simulate-rollback] [--wait]
-  nightshift login --url <url>       Save a verified Nightshift login
+  nightshift login <url>             Save a verified Nightshift login
   nightshift doctor                  Check services, agents, sandbox and MCP
   nightshift runner [--agent <name>]   Let Nightshift change code in your repositories. See: nightshift runner --help
   nightshift batch                   Queue the 3-workflow Nightshift demo batch
@@ -300,7 +300,7 @@ async function main(): Promise<void> {
         break;
       }
       case "login":
-        await login(flags.url);
+        await login(flags.url ?? positional[0]);
         break;
       case "doctor":
         await doctor();

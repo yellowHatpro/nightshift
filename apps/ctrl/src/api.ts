@@ -25,8 +25,10 @@ import {
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
+import { compress } from "hono/compress";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { installScript } from "./install-script.js";
 import { AgentLimits } from "./agent-limits.js";
 import { buildBoard, canOpenPr } from "./board.js";
 import type { CapabilityRegistry } from "./capabilities.js";
@@ -84,6 +86,10 @@ const issueTask = (repo: string, issue: Issue) => ({
   },
 });
 
+/** Keeps only the fields that the request contains. Zod adds the default values to a partial schema. */
+const sentFields = <T extends object>(data: T, body: unknown): Partial<T> =>
+  Object.fromEntries(Object.entries(data).filter(([key]) => key in (body as object))) as Partial<T>;
+
 const TokensSchema = z.number().int().min(1000).max(1_000_000_000).nullish();
 const AllowanceSchema = z.object({
   fiveHours: TokensSchema,
@@ -107,6 +113,7 @@ const MAX_WRONG = 10;
 const MAX_BODY = 12 * 1024 * 1024;
 
 const MIME: Record<string, string> = {
+  ".tgz": "application/gzip",
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -290,6 +297,27 @@ export function createApiApp(deps: ApiDeps): Hono {
     return c.json({ ok: true });
   });
 
+  const knowsAgent = (name: unknown): boolean => broker.agents().some((a) => a.name === name);
+
+  // Turns an agent on or off.
+  app.patch("/api/agents/:name", async (c) => {
+    const name = c.req.param("name");
+    if (!knowsAgent(name)) return c.json({ error: "Nightshift does not know this agent" }, 404);
+    const body = z.object({ enabled: z.boolean() }).safeParse(await c.req.json());
+    if (!body.success) return c.json({ error: "Set enabled to true or false" }, 400);
+    db.updateAgent(name, { enabled: body.data.enabled });
+    broker.agentsChanged();
+    return c.json({ agents: broker.agents() });
+  });
+
+  // Sets the order in which the agents work.
+  app.put("/api/agents/order", async (c) => {
+    const body = z.object({ names: z.array(z.string()).min(1).max(50) }).safeParse(await c.req.json());
+    if (!body.success || !body.data.names.every(knowsAgent)) return c.json({ error: "Send the names of the agents in the new order" }, 400);
+    body.data.names.forEach((name, place) => db.updateAgent(name, { place }));
+    return c.json({ agents: broker.agents() });
+  });
+
   // Sets how many tokens an agent can use, plus optional per-agent reserve & morning cutoff overrides.
   app.put("/api/agents/:name/allowance", async (c) => {
     const name = c.req.param("name");
@@ -318,11 +346,12 @@ export function createApiApp(deps: ApiDeps): Hono {
   });
 
   app.put("/api/governance/policy", async (c) => {
+    const body: unknown = await c.req.json();
     const parsed = ReservePolicySchema.partial()
       .extend({ morningCutoff: z.union([CutoffTimeSchema, z.literal("")]).nullish(), maxShiftCostUsd: z.number().positive().max(200).nullish() })
-      .safeParse(await c.req.json());
+      .safeParse(body);
     if (!parsed.success) return c.json({ error: "Invalid reserve policy", details: parsed.error.flatten() }, 400);
-    const { morningCutoff, maxShiftCostUsd, ...rest } = parsed.data;
+    const { morningCutoff, maxShiftCostUsd, ...rest } = sentFields(parsed.data, body);
     const current = governor.getPolicy();
     const next = {
       ...current,
@@ -336,11 +365,12 @@ export function createApiApp(deps: ApiDeps): Hono {
 
   app.put("/api/governance/providers/:provider", async (c) => {
     const provider = c.req.param("provider").trim().slice(0, 60);
+    const body: unknown = await c.req.json();
     const parsed = ReservePolicySchema.partial()
       .extend({ morningCutoff: z.union([CutoffTimeSchema, z.literal("")]).nullish(), maxShiftCostUsd: z.number().positive().max(200).nullish() })
-      .safeParse(await c.req.json());
+      .safeParse(body);
     if (!parsed.success) return c.json({ error: "Invalid provider reserve policy", details: parsed.error.flatten() }, 400);
-    const { morningCutoff, maxShiftCostUsd, ...rest } = parsed.data;
+    const { morningCutoff, maxShiftCostUsd, ...rest } = sentFields(parsed.data, body);
     const policyOut = governor.updateProviderReserve(provider, {
       ...rest,
       ...(morningCutoff !== undefined ? { morningCutoff: morningCutoff === null || morningCutoff === "" ? undefined : morningCutoff } : {}),
@@ -369,13 +399,19 @@ export function createApiApp(deps: ApiDeps): Hono {
   });
 
   app.get("/api/github/repos", async (c) => {
-    const res = await connectors.callConnector("github", "GET", "/user/repos?sort=updated&per_page=30", undefined, [
-      { connector: "github", allowedEndpoints: ["GET /user/repos*"], blockedEndpoints: [] },
-    ]);
-    if (res.mode === "simulated") return c.json({ repos: [], simulated: true });
-    if (!res.ok || !Array.isArray(res.data)) return c.json({ error: "Could not list GitHub repositories" }, 502);
+    // GitHub sends at most 100 repositories in one page. Stop at 1000.
+    const found = [];
+    for (let page = 1; page <= 10; page++) {
+      const res = await connectors.callConnector("github", "GET", `/user/repos?sort=updated&per_page=100&page=${page}`, undefined, [
+        { connector: "github", allowedEndpoints: ["GET /user/repos*"], blockedEndpoints: [] },
+      ]);
+      if (res.mode === "simulated") return c.json({ repos: [], simulated: true });
+      if (!res.ok || !Array.isArray(res.data)) return c.json({ error: "Could not list GitHub repositories" }, 502);
+      found.push(...res.data);
+      if (res.data.length < 100) break;
+    }
     c.header("Cache-Control", "no-store");
-    return c.json({ repos: res.data.map((repo) => ({
+    return c.json({ repos: found.map((repo) => ({
       fullName: repo.full_name,
       name: repo.name,
       openIssuesCount: repo.open_issues_count,
@@ -401,7 +437,7 @@ export function createApiApp(deps: ApiDeps): Hono {
     const saved = db.upsertWorkspace({
       ...ws,
       repositoryName: link.data === undefined ? ws.repositoryName : link.data ?? undefined,
-      policy: { ...ws.policy, ...parsedPolicy.data },
+      policy: { ...ws.policy, ...sentFields(parsedPolicy.data, body.policy ?? body) },
       updatedAt: new Date().toISOString(),
     });
     return c.json({ workspace: saved });
@@ -509,9 +545,18 @@ export function createApiApp(deps: ApiDeps): Hono {
   app.patch("/api/jobs/:id", async (c) => {
     const job = db.getJob(c.req.param("id"));
     if (!job) return c.json({ error: "Job not found" }, 404);
-    const priority = PrioritySchema.safeParse(((await c.req.json()) as { priority?: unknown }).priority);
-    if (!priority.success) return c.json({ error: "Priority must be high, normal, or low" }, 400);
-    db.updateJob(job.id, { priority: priority.data });
+    const body = (await c.req.json()) as { priority?: unknown; preferredAgent?: unknown };
+    const patch: Partial<Pick<Job, "priority" | "preferredAgent">> = {};
+    if (body.preferredAgent !== undefined) {
+      if (body.preferredAgent !== null && !knowsAgent(body.preferredAgent)) return c.json({ error: "Nightshift does not know this agent" }, 400);
+      patch.preferredAgent = (body.preferredAgent as string | null) ?? undefined;
+    }
+    if (body.priority !== undefined || !("preferredAgent" in patch)) {
+      const priority = PrioritySchema.safeParse(body.priority);
+      if (!priority.success) return c.json({ error: "Priority must be high, normal, or low" }, 400);
+      patch.priority = priority.data;
+    }
+    db.updateJob(job.id, patch);
     return c.json({ job: db.getJob(job.id) });
   });
 
@@ -611,6 +656,8 @@ export function createApiApp(deps: ApiDeps): Hono {
     if (!parsed.success) {
       return c.json({ error: "Invalid job payload", details: parsed.error.flatten() }, 400);
     }
+    if (parsed.data.preferredAgent && !knowsAgent(parsed.data.preferredAgent)) return c.json({ error: "Nightshift does not know this agent" }, 400);
+    if (parsed.data.goal && !parsed.data.repository) return c.json({ error: "Select a project for this goal" }, 400);
     const { job } = scheduler.createAndDispatchJob(parsed.data);
     return c.json({ job }, 201);
   });
@@ -618,11 +665,28 @@ export function createApiApp(deps: ApiDeps): Hono {
   app.post("/api/jobs/:id/approve-plan", async (c) => {
     const id = c.req.param("id");
     try {
-      if (!db.getJob(id)) return c.json({ error: "Job not found" }, 404);
+      const job = db.getJob(id);
+      if (!job) return c.json({ error: "Job not found" }, 404);
+      if (job.goal) {
+        // Without a list, the user approves all parts.
+        const body = z.object({ parts: z.array(z.string()).optional() }).safeParse(await c.req.json().catch(() => ({})));
+        if (!body.success) return c.json({ error: "Send the parts as a list of keys" }, 400);
+        return c.json({ ok: true, jobId: id, parts: scheduler.approveGoal(id, body.data.parts).map((p) => p.id) });
+      }
       void scheduler.approvePlanAndResume(id);
       return c.json({ ok: true, jobId: id });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  app.post("/api/jobs/:id/change-plan", async (c) => {
+    const body = z.object({ comment: z.string().trim().min(3).max(4000) }).safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: "Say what must change in the plan" }, 400);
+    try {
+      return c.json({ job: scheduler.changePlan(c.req.param("id"), body.data.comment) });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 409);
     }
   });
 
@@ -845,8 +909,13 @@ export function createApiApp(deps: ApiDeps): Hono {
 
   app.all("/api/*", (c) => c.json({ error: "Unknown API route" }, 404));
 
+  app.get("/install", (c) => {
+    const script = installScript(c.req.header("host") ?? "");
+    return c.text(script ?? "The address is not correct", script ? 200 : 400, { "Cache-Control": "no-store" });
+  });
+
   // Serve built Web UI static assets (SPA fallback)
-  app.get("*", (c) => {
+  app.get("*", compress(), (c) => {
     if (!fs.existsSync(config.webDistDir)) {
       return c.text("Nightshift API is running. Build apps/web (`npm run build`) to serve the UI.", 200);
     }
@@ -857,8 +926,13 @@ export function createApiApp(deps: ApiDeps): Hono {
         ? candidate
         : path.join(config.webDistDir, "index.html");
     const ext = path.extname(safeFile);
+    // The name of a file in /assets/ changes when its content changes, so the browser can keep the file.
+    const keep = safeFile.startsWith(path.join(config.webDistDir, "assets") + path.sep);
     return new Response(fs.readFileSync(safeFile), {
-      headers: { "Content-Type": MIME[ext] ?? "application/octet-stream" },
+      headers: {
+        "Content-Type": MIME[ext] ?? "application/octet-stream",
+        "Cache-Control": keep ? "public, max-age=31536000, immutable" : "no-cache",
+      },
     });
   });
 

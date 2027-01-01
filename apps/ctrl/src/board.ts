@@ -13,6 +13,7 @@ import {
   type TaskNode,
 } from "@nightshift/core";
 import type { NightshiftDB } from "./db.js";
+import { isFinished } from "./goals.js";
 
 export interface BoardCard {
   id: string;
@@ -27,6 +28,11 @@ export interface BoardCard {
   repository?: string;
   workspace?: string;
   agent?: string;
+  preferredAgent?: string;
+  /** The goal that this task is a part of, and its progress. */
+  goal?: { id: string; title: string; done: number; total: number };
+  /** The parts of this goal. Empty until the user approves the plan. */
+  parts?: Array<{ id: string; title: string; column: BoardColumn; status: Job["status"] }>;
   changes?: ChangeSet;
   steps: {
     done: number;
@@ -60,7 +66,7 @@ function noteFor(job: Job, open: StagedAction[], waits?: string, taskError?: str
     case "COMPLETED":
       return open[0] && !isEasyToUndo(open[0]) ? open[0].description : job.summary;
     case "AWAITING_PLAN_APPROVAL":
-      return "The plan is ready. Work starts when you approve it.";
+      return job.goal ? `The plan has ${job.goal.parts.length} ${job.goal.parts.length === 1 ? "part" : "parts"}. Open it, then approve it.` : "The plan is ready. Work starts when you approve it.";
     case "NEEDS_ATTENTION":
     case "FAILED":
       return job.error ?? taskError ?? job.summary;
@@ -74,10 +80,11 @@ function noteFor(job: Job, open: StagedAction[], waits?: string, taskError?: str
   }
 }
 
-/** Only for work that passed its tests, and only when the user reviewed all choices. */
+/** Only for work that passed its tests, and only when the user reviewed all choices. A part goes out with its goal. */
 export const canOpenPr = (job: Job, onGitHub: string[]): boolean =>
   job.status === "COMPLETED" &&
   !job.pullRequest &&
+  !job.goalId &&
   Boolean(job.changes?.files.length && job.repository && onGitHub.includes(job.repository.name)) &&
   !job.choices.some((c) => c.review === "open");
 
@@ -119,7 +126,15 @@ export function buildBoard(
   };
   const cards: BoardCard[] = [];
 
-  for (const { job, actions, column } of listBoard(db)) {
+  const rows = listBoard(db);
+  const progress = (goalId: string) => {
+    const goal = db.getJob(goalId);
+    if (!goal || goal.status === "CANCELLED") return undefined;
+    const parts = db.listParts(goalId);
+    return { id: goalId, title: goal.title, done: parts.filter(isFinished).length, total: parts.length };
+  };
+
+  for (const { job, actions, column } of rows) {
     counts[column] += 1;
 
     const tasks = db.listTasksForJob(job.id);
@@ -145,6 +160,14 @@ export function buildBoard(
       repository: job.repository?.name,
       workspace: job.externalRef?.workspace,
       agent: job.agent,
+      preferredAgent: job.preferredAgent,
+      goal: job.goalId ? progress(job.goalId) : undefined,
+      parts:
+        job.goal &&
+        db.listParts(job.id).flatMap((part) => {
+          const shown = boardColumn(part, db.listStagedActions(part.id));
+          return shown ? [{ id: part.id, title: part.title, column: shown, status: part.status }] : [];
+        }),
       changes: job.changes,
       steps: {
         done: tasks.filter((t) => t.status === "SUCCEEDED").length,

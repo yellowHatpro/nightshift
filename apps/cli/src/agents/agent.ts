@@ -49,7 +49,7 @@ Work only in the current folder. It is a separate copy of the repository, on its
 - If a decision is not in the task and is easy to undo, take the safest option, continue, and report it in "choices".
 - If an action is not easy to undo (delete data, spend money, publish, push, deploy), do not do it. Finish the other work, and describe the action in "stoppedBefore". If there is no such action, use an empty string.
 - Do not weaken or remove a test to make it pass. Do not commit. Nightshift runs the tests and commits after you.
-- In "summary", say in one to three short sentences what you changed and why.`;
+- People read little. In "summary", write one to three lines that start with "- ". Use at most 12 words in each line. Say what changed and why.`;
 
 export const REPORT_SCHEMA = {
   type: "object",

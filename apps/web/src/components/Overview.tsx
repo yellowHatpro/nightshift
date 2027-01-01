@@ -30,8 +30,8 @@ export function Overview({ cards, now }: { cards: BoardCard[]; now: number }) {
 
   return (
     <div className="stats">
-      <Stat tone="green" title="Verified" about="Tasks that passed their checks" value={verified.length} of={cards.length}
-        delta={`${accepted} accepted`} rest={`${verified.length - accepted} to review`}
+      <Stat tone="white" title="Verified" about="Tasks that passed their checks" value={verified.length} of={cards.length}
+        delta={`${accepted} accepted`} rest={`${verified.filter((c) => !c.goal && c.acceptance !== "ACCEPTED").length} to review`}
         points={series(cards, now, (t) => verified.filter((c) => ended(c, t)).length)} />
       <Stat tone="orange" title="In progress" about="Tasks that agents work on now" value={working.length}
         delta={`${queued} tonight`} rest="in the queue"

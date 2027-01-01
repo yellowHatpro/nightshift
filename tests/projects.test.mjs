@@ -20,7 +20,7 @@ function fixture(callConnector) {
 test("repo picker requires auth, uses a narrow grant and exposes only metadata", async () => {
   const path = "/api/github/repos";
   const { app, call } = fixture(async (...args) => {
-    assert.deepEqual(args, ["github", "GET", "/user/repos?sort=updated&per_page=30", undefined,
+    assert.deepEqual(args, ["github", "GET", "/user/repos?sort=updated&per_page=100&page=1", undefined,
       [{ connector: "github", allowedEndpoints: ["GET /user/repos*"], blockedEndpoints: [] }]]);
     return { ok: true, data: [{ full_name: "acme/app", name: "app", private: true, open_issues_count: 2, updated_at: "today", extra: 1 }] };
   });
@@ -28,6 +28,41 @@ test("repo picker requires auth, uses a narrow grant and exposes only metadata",
   assert.deepEqual(await (await call(path)).json(), { repos: [{ fullName: "acme/app", name: "app", private: true, openIssuesCount: 2, updatedAt: "today" }] });
   const simulated = fixture(async () => ({ mode: "simulated" }));
   assert.deepEqual(await (await simulated.call(path)).json(), { repos: [], simulated: true });
+});
+
+test("repo picker reads every page", async () => {
+  const pages = [];
+  const { call } = fixture(async (_c, _m, endpoint) => {
+    const page = Number(new URL(endpoint, "http://x").searchParams.get("page"));
+    pages.push(page);
+    return { ok: true, data: Array.from({ length: page < 3 ? 100 : 7 }, (_, i) => ({ full_name: `acme/r${page}-${i}` })) };
+  });
+  const { repos } = await (await call("/api/github/repos")).json();
+  assert.equal(new Set(repos.map((r) => r.fullName)).size, 207);
+  assert.deepEqual(pages, [1, 2, 3]);
+});
+
+test("a partial settings change keeps the other settings", async () => {
+  const { db, call } = fixture();
+  const put = async (path, data, method = "PUT") => {
+    const res = await call(path, method, data);
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const night = { daytimeReservePct: 35, gracefulHeadroomPct: 9, morningCutoff: "07:15", maxShiftCostUsd: 3 };
+  await put("/api/governance/policy", night);
+  const { policy } = await put("/api/governance/policy", { timezoneOffsetMin: 330 });
+  assert.deepEqual(policy, { ...night, timezoneOffsetMin: 330 });
+  await put("/api/governance/providers/openrouter", { daytimeReservePct: 50 });
+  const provider = await put("/api/governance/providers/openrouter", { maxShiftCostUsd: 2 });
+  assert.equal(provider.policy.daytimeReservePct, 50);
+  assert.equal(provider.policy.gracefulHeadroomPct, 9);
+
+  const labels = { autoApplyTriageLabels: true, triagedLabel: "seen", staleDays: 10 };
+  db.upsertWorkspace({ id: "ws", provider: "github", slug: "acme/app", policy: labels, createdAt: "", updatedAt: "" });
+  const { workspace } = await put("/api/workspaces/ws/policy", { repositoryName: "app" }, "PATCH");
+  assert.equal(workspace.repositoryName, "app");
+  assert.deepEqual(workspace.policy, labels);
 });
 
 test("workspace unlink and deletion preserve job history", async () => {

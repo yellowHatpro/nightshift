@@ -50,6 +50,20 @@ const answer = (extra) => {
 };
 const write = (text) => { fs.writeFileSync("sum.js", text); use("Edit", { file_path: process.cwd() + "/sum.js" }); };
 const good = "module.exports = (a, b) => a + b;\\n";
+if (does("make a plan, and change no code")) {
+  const plan = /PLAN (\\{.*\\})/.exec(prompt)[1];
+  const first = does("PLAN-TWICE") && !does("Write the plan again");
+  if (does("PLAN-LINK")) fs.symlinkSync(require("node:os").homedir() + "/secret.json", ".nightshift-plan.json");
+  else fs.writeFileSync(".nightshift-plan.json", first ? "not a plan" : does("The user wants this change") ? plan.replaceAll("First", "Changed") : plan);
+  fs.writeFileSync("sum.js", "// this must not stay\\n");
+  return answer({ summary: "Two steps." });
+}
+if (does("## Conflicts")) {
+  if (!does("LEAVE-CONFLICT")) for (const [, file] of prompt.split("## Conflicts")[1].matchAll(/^- (\\S+)$/gm)) fs.writeFileSync(file, "both\\n");
+  return answer({ summary: "Repaired the conflict." });
+}
+const order = /WRITE (\\S+) (\\w+)/.exec(prompt);
+if (order) fs.writeFileSync(order[1], order[2] + "\\n");
 if (does("NOT-LOGGED-IN") && agent !== "claude") {
   const message = "402 This request needs more credits. Account 123456789012";
   say(agent === "pi" ? { type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: message } }
@@ -71,8 +85,10 @@ if (does("HUNGRY") && agent === "claude") {
 }
 if (does("SLOW")) { write("// part of the work\\n"); setInterval(() => {}, 1000); return; }
 if (does("AT-LIMIT") && !does("An agent started this task")) throw new Error("The next agent must know about the earlier work");
+if (does("AT-LIMIT") && !/The last steps of Claude Code[^]*- \\S/.test(prompt)) throw new Error("The next agent must know the last steps");
 if (does("NO-CHANGE")) return answer();
 if (does("RETRY") && !does("The last attempt failed")) { write("module.exports = () => 0;\\n"); return answer(); }
+if (does("SAVE-PROMPT")) fs.writeFileSync("prompt.txt", prompt);
 if (does("CHECK-ENV")) fs.writeFileSync("env.json", JSON.stringify(process.env));
 if (does("ATTACK")) { fs.rmSync(".git"); fs.writeFileSync(".git", "gitdir: /nowhere\\n"); }
 write(good);
@@ -204,6 +220,116 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     const { artifacts, job } = await s.call("GET", `/api/jobs/${id}`);
     assert.match(artifacts[0].contentPreview, /\+module\.exports = \(a, b\) => a \+ b/);
     assert.equal(job.spentUsd, 0.02);
+  });
+
+  const goal = async (s, parts, words = "") => {
+    const id = await s.add(`${words} PLAN ${JSON.stringify({ parts })}`, { title: "The large goal", goal: true });
+    return { id, card: await s.until(async () => { const c = await s.card(id); return (c.status === "AWAITING_PLAN_APPROVAL" || c.completedAt) && c; }) };
+  };
+  const files = (s, ref) => s.git("ls-tree", "--name-only", ref).split("\n");
+
+  test("a goal becomes parts, they run in order, and the goal has the work of all of them", async (t) => {
+    const s = await setup(t, { agent: ["claude", "codex"] });
+    const { id, card } = await goal(s, [
+      { key: "d", title: "Last part", objective: "WRITE d.txt d", after: ["b", "c"] },
+      { key: "a", title: "First part", objective: "WRITE a.txt a" },
+      { key: "b", title: "Part b", objective: "WRITE b.txt b", after: ["a"] },
+      { key: "c", title: "Part c", objective: "WRITE c.txt c", after: ["a"] },
+    ]);
+    assert.equal(card.column, "needs_you", card.note);
+    assert.match(card.note, /4 parts/);
+    // The planning run leaves no branch and no change.
+    assert.equal(s.git("branch", "--list", "nightshift/*"), "");
+
+    const { parts } = await s.call("POST", `/api/jobs/${id}/approve-plan`);
+    assert.equal(parts.length, 4);
+    const waiting = (await s.call("GET", "/api/board")).cards;
+    assert.ok(waiting.every((c) => c.column === "tonight"));
+    assert.equal((await s.card(parts[1])).note, 'Waits for "First part".');
+    assert.match((await s.card(id)).note, /Waits for 4 parts/);
+
+    await s.call("POST", "/api/night/start-selected", [id]);
+    const done = await s.ended(id);
+    assert.equal(done.column, "done", done.note);
+    assert.deepEqual(done.parts.map((p) => p.column), ["done", "done", "done", "done"]);
+    assert.deepEqual(files(s, `nightshift/${id}`), ["a.txt", "b.txt", "c.txt", "d.txt", "package.json", "sum.js", "test.js"]);
+    assert.equal(done.changes.files.length, 5);
+    // A part shows only its own change, also when it starts from two branches.
+    const last = await s.card(parts[3]);
+    assert.deepEqual(last.changes.files.map((f) => f.path), ["d.txt"]);
+    assert.deepEqual(last.goal, { id, title: "The large goal", done: 4, total: 4 });
+    assert.equal(last.canOpenPr, false);
+    assert.equal(s.git("status", "--porcelain"), "");
+
+    await s.call("POST", `/api/jobs/${id}/review`, { decision: "accept" });
+    assert.equal((await s.card(parts[0])).acceptance, "ACCEPTED");
+  });
+
+  test("an agent repairs a conflict between parts, and a conflict that stays is never Done", async (t) => {
+    const s = await setup(t);
+    const parts = ["one", "two"].map((word) => ({ key: word, title: `Part ${word}`, objective: `WRITE shared.txt ${word}` }));
+    for (const [words, column] of [["", "done"], ["LEAVE-CONFLICT", "attention"]]) {
+      const { id } = await goal(s, parts, words);
+      await s.call("POST", `/api/jobs/${id}/approve-plan`);
+      await s.call("POST", "/api/night/start");
+      const card = await s.ended(id);
+      assert.equal(card.column, column, card.note);
+      if (column === "done") assert.equal(show(s, id, "shared.txt"), "both");
+      else assert.match(card.note, /conflicts in shared\.txt/);
+    }
+  });
+
+  test("the user can change a plan, leave a part out, and remove a part", async (t) => {
+    const s = await setup(t);
+    const { id } = await goal(s, [
+      { key: "a", title: "First part", objective: "WRITE a.txt a" },
+      { key: "b", title: "Part b", objective: "WRITE b.txt b", after: ["a"] },
+      { key: "c", title: "Part c", objective: "WRITE c.txt c", after: ["b"] },
+      { key: "d", title: "Part d", objective: "WRITE d.txt d", after: ["c"] },
+    ], "PLAN-TWICE");
+    assert.equal((await s.call("GET", `/api/jobs/${id}`)).tasks[0].attempts, 2);
+    assert.match((await s.call("POST", `/api/jobs/${id}/approve-plan`, { parts: [] })).error, /one or more/);
+    const open = await fetch(`${s.url}/api/jobs/${id}/change-plan`, { method: "POST", body: "{}" });
+    assert.equal(open.status, 401);
+
+    await s.call("POST", `/api/jobs/${id}/change-plan`, { comment: "Use a better name" });
+    const plan = await s.until(async () => { const { job } = await s.call("GET", `/api/jobs/${id}`); return job.status === "AWAITING_PLAN_APPROVAL" && job.goal.parts; });
+    assert.equal(plan[0].title, "Changed part");
+
+    const { parts } = await s.call("POST", `/api/jobs/${id}/approve-plan`, { parts: ["a", "c", "d"] });
+    assert.equal((await s.card(parts[1])).note, 'Waits for "Changed part".');
+    await s.call("POST", `/api/jobs/${parts[1]}/cancel`);
+    assert.equal((await s.card(parts[2])).note, 'Waits for "Changed part".');
+    await s.call("POST", `/api/jobs/${id}/move`, { to: "working" });
+    const done = await s.ended(id);
+    assert.equal(done.column, "done", done.note);
+    assert.deepEqual(files(s, `nightshift/${id}`), ["a.txt", "d.txt", "package.json", "sum.js", "test.js"]);
+  });
+
+  test("a goal needs a correct plan, and it goes away with its parts", async (t) => {
+    const s = await setup(t);
+    const circle = [["a", "b"], ["b", "a"]].map(([key, after]) => ({ key, title: `Part ${key}`, objective: "Do the work", after: [after] }));
+    for (const [parts, words, note] of [[circle, "", /cycle/], [[], "", /parts/], [circle, "PLAN-LINK", /no plan file/]]) {
+      const { card } = await goal(s, parts, words);
+      assert.equal(card.column, "attention");
+      assert.match(card.note, note);
+    }
+    const { id } = await goal(s, [{ key: "a", title: "Part a", objective: "Do the work" }]);
+    await s.call("POST", `/api/jobs/${id}/approve-plan`);
+    await s.call("POST", `/api/jobs/${id}/cancel`);
+    assert.ok(!(await s.call("GET", "/api/board")).cards.some((c) => c.title === "Part a"));
+    assert.match((await s.call("POST", "/api/jobs", { title: "No project", objective: "Do the work", goal: true })).error, /project/);
+  });
+
+  test("a runner that does not know goals gets no goal", async (t) => {
+    const s = await setup(t, { runner: false });
+    const id = await s.add("Large work", { goal: true });
+    const poll = (extra) => s.call("POST", "/api/runner/poll", { runnerId: "old-runner", agents: ["Pi"], repositories: ["my-app"], ...extra });
+    assert.deepEqual((await poll()).start, []);
+    assert.match((await s.card(id)).note, /too old for goals/);
+    await poll({ can: ["goals"] });
+    const { start } = await poll({ can: ["goals"] });
+    assert.equal(start[0].mode, "plan");
   });
 
   test("a failed test goes back to the agent, and its earlier change stays", async (t) => {
@@ -361,6 +487,78 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     const next = await s.add("Repair it");
     await s.ended(next);
     assert.deepEqual((await s.call("GET", `/api/jobs/${next}`)).usage.map((u) => u.agent), ["Pi"]);
+  });
+
+  test("an agent gets the memory that a different agent made in the same repository", async (t) => {
+    const s = await setup(t, { agent: ["claude", "pi"] });
+    const first = await s.ended(await s.add("Repair it"));
+    assert.equal(first.agent, "Claude Code");
+    const { memories } = await s.call("GET", "/api/memories");
+    assert.deepEqual(memories.map((m) => [m.sourceAgent, m.category]), [["Claude Code", "verification"]]);
+
+    // Claude Code is now above its limit, so Pi must take the next task.
+    s.db.updateAgent("Claude Code", { allowance: { fiveHours: 1 } });
+    const id = await s.add("SAVE-PROMPT");
+    assert.equal((await s.ended(id)).agent, "Pi");
+    const prompt = show(s, id, "prompt.txt");
+    assert.match(prompt, /<advisory_shared_memory>/);
+    assert.match(prompt, /by Claude Code\].*Fixed the sum\./);
+  });
+
+  test("tasks go to different agents, and the user can select, order, and turn off an agent", async (t) => {
+    const s = await setup(t, { agent: ["claude", "pi", "opencode"] });
+    const agents = async () => (await s.call("GET", "/api/board")).agents;
+    await s.until(async () => (await agents()).length === 3);
+    const working = (ids) => s.until(async () => {
+      const cards = await Promise.all(ids.map((id) => s.card(id)));
+      return cards.every((c) => c.column === "working" && c.agent) && cards.map((c) => c.agent);
+    });
+    const cancel = (ids) => Promise.all(ids.map((id) => s.call("POST", `/api/jobs/${id}/cancel`)));
+
+    // Three tasks at the same time use three agents.
+    const three = [await s.add("SLOW work"), await s.add("SLOW work"), await s.add("SLOW work")];
+    assert.deepEqual((await working(three)).sort(), ["Claude Code", "OpenCode", "Pi"]);
+    await cancel(three);
+
+    // The order of the user decides who is first. A selected agent comes before the order.
+    assert.match((await s.call("PUT", "/api/agents/order", { names: ["Other"] })).error, /names of the agents/);
+    await s.call("PUT", "/api/agents/order", { names: ["OpenCode", "Pi", "Claude Code"] });
+    assert.deepEqual((await agents()).map((a) => a.name), ["OpenCode", "Pi", "Claude Code"]);
+    const byOrder = await s.add("SLOW work");
+    assert.deepEqual(await working([byOrder]), ["OpenCode"]);
+    await cancel([byOrder]);
+    const selected = await s.add("SLOW work", { preferredAgent: "Claude Code" });
+    assert.deepEqual(await working([selected]), ["Claude Code"]);
+    await cancel([selected]);
+    assert.match((await s.call("POST", "/api/jobs", { title: "Fix it", objective: "Fix the sum", preferredAgent: "Other" })).error, /does not know/);
+    assert.match((await s.call("PATCH", `/api/jobs/${selected}`, { preferredAgent: "Other" })).error, /does not know/);
+    assert.equal((await s.call("PATCH", `/api/jobs/${selected}`, { preferredAgent: null })).job.preferredAgent, undefined);
+
+    // An agent that is off gets no work, also when the task selected it.
+    await s.call("PATCH", "/api/agents/OpenCode", { enabled: false });
+    const other = await s.add("SLOW work", { preferredAgent: "OpenCode" });
+    assert.deepEqual(await working([other]), ["Pi"]);
+    await cancel([other]);
+
+    // When all agents are off, the task waits. It starts when one is on again.
+    for (const name of ["Pi", "Claude%20Code"]) await s.call("PATCH", `/api/agents/${name}`, { enabled: false });
+    const waits = await s.add("SLOW work");
+    assert.match((await s.card(waits)).note, /All agents are off/);
+    await s.call("PATCH", "/api/agents/Pi", { enabled: true });
+    assert.deepEqual(await working([waits]), ["Pi"]);
+    await cancel([waits]);
+  });
+
+  test("a later run gets the last steps of the agent that stopped", async (t) => {
+    const s = await setup(t, { agent: ["claude", "pi"] });
+    await s.until(async () => (await s.call("GET", "/api/board")).agents.length === 2);
+    const id = await s.add("SLOW SAVE-PROMPT work", { preferredAgent: "Claude Code" });
+    await s.until(async () => /sum\.js/.test((await s.card(id)).steps.current ?? ""));
+    await s.call("POST", `/api/jobs/${id}/move`, { to: "more_time" });
+    s.db.db.prepare("UPDATE jobs SET objective = 'SAVE-PROMPT', preferred_agent = 'Pi'").run();
+    await s.call("POST", `/api/jobs/${id}/continue`);
+    assert.equal((await s.ended(id)).agent, "Pi");
+    assert.match(show(s, id, "prompt.txt"), /The last steps of Claude Code[^]*- .*sum\.js/);
   });
 
   test("an agent stops at the allowance of the user, and the task continues later", async (t) => {
@@ -558,7 +756,7 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
 
 test("runner setup refreshes the board when offered folders change, even for paused agents", () => {
   const db = new NightshiftDB(":memory:");
-  const limits = { paused: () => ({ why: "limit" }) };
+  const limits = { paused: () => ({ why: "limit" }), isOn: () => true };
   const broker = new RunnerBroker(limits, 60000, 55000, db);
   const changes = [];
   db.events.on("change", () => changes.push(broker.repositories()));

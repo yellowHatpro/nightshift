@@ -28,8 +28,8 @@ export interface ProjectItem extends ProjectIdentity {
 export function matchesProject(card: BoardCard, project?: ProjectIdentity): boolean {
   if (!project) return true;
   if (card.workspace && project.slug) return card.workspace === project.slug;
-  if (project.repositoryName && card.repository === project.repositoryName) return true;
-  return false;
+  // A project that is not connected has no folder name. Its tasks use the name of the GitHub repository.
+  return card.repository !== undefined && card.repository === (project.repositoryName ?? project.slug?.split("/")[1]);
 }
 
 export function deriveProjects(
@@ -268,70 +268,68 @@ export function ProjectSwitcher(props: SwitcherProps) {
         <ChevronDown size={15} className={`switcher-chev ${open ? "is-open" : ""}`} />
       </button>
 
-      {open && (
-        <div className="switcher-menu" role="listbox" aria-label="Projects">
-          <button
-            type="button"
-            role="option"
-            aria-selected={!active}
-            className={`switcher-row switcher-home ${!active ? "is-selected" : ""}`}
-            onClick={() => {
-              onSelect("");
-              setOpen(false);
-            }}
-          >
-            <Home size={15} />
-            <span>All projects</span>
-            {!active && <Check size={14} className="push" />}
-          </button>
+      <div className="switcher-menu" role="listbox" aria-label="Projects" hidden={!open}>
+        <button
+          type="button"
+          role="option"
+          aria-selected={!active}
+          className={`switcher-row switcher-home ${!active ? "is-selected" : ""}`}
+          onClick={() => {
+            onSelect("");
+            setOpen(false);
+          }}
+        >
+          <Home size={15} />
+          <span>All projects</span>
+          {!active && <Check size={14} className="push" />}
+        </button>
 
-          {projects.length > 0 && <div className="switcher-sep" />}
+        {projects.length > 0 && <div className="switcher-sep" />}
 
-          <div className="switcher-list">
-            {projects.map((p) => {
-              const selected = p.key === selectedKey;
-              return (
-                <button
-                  key={p.key}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  className={`switcher-row ${selected ? "is-selected" : ""}`}
-                  onClick={() => {
-                    onSelect(p.key);
-                    setOpen(false);
-                  }}
-                >
-                  <ProjectBadge seed={p.key} size={26} />
-                  <span className="switcher-row-text">
-                    <b>{p.label}</b>
-                    {p.slug && p.slug !== p.label && <small>{p.slug}</small>}
-                  </span>
-                  {p.runnerConnected && <i className="sign sign-done" title="Local runner connected" />}
-                  {selected && <Check size={14} />}
-                </button>
-              );
-            })}
-            {projects.length === 0 && (
-              <p className="switcher-empty">No projects attached yet.</p>
-            )}
-          </div>
-
-          <div className="switcher-sep" />
-
-          <button
-            type="button"
-            className="switcher-foot"
-            onClick={() => {
-              setOpen(false);
-              onAllProjects();
-            }}
-          >
-            <span>All projects &amp; setup</span>
-            <ArrowRight size={14} />
-          </button>
+        <div className="switcher-list">
+          {projects.map((p) => {
+            const selected = p.key === selectedKey;
+            return (
+              <button
+                key={p.key}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                className={`switcher-row ${selected ? "is-selected" : ""}`}
+                onClick={() => {
+                  onSelect(p.key);
+                  setOpen(false);
+                }}
+              >
+                <ProjectBadge seed={p.key} size={26} />
+                <span className="switcher-row-text">
+                  <b>{p.label}</b>
+                  {p.slug && p.slug !== p.label && <small>{p.slug}</small>}
+                </span>
+                {p.runnerConnected && <i className="sign sign-done" title="Local runner connected" />}
+                {selected && <Check size={14} />}
+              </button>
+            );
+          })}
+          {projects.length === 0 && (
+            <p className="switcher-empty">No projects attached yet.</p>
+          )}
         </div>
-      )}
+
+        <div className="switcher-sep" />
+
+        <button
+          type="button"
+          className="switcher-foot"
+          onClick={() => {
+            setOpen(false);
+            onAllProjects();
+          }}
+        >
+          <span>All projects &amp; setup</span>
+          <ArrowRight size={14} />
+        </button>
+      </div>
     </div>
   );
 }

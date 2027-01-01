@@ -40,7 +40,8 @@ cp -r apps/web/dist "$tmp/nightshift/apps/web/"
 cp -r capabilities "$tmp/nightshift/"
 cat .env.worker .env.ctrl > "$tmp/nightshift/nightshift.env"
 
-tar -C "$tmp" -cf - nightshift | "$SPRITE" exec -s "$CTRL" --stdin -- bash -c '
+# macOS tar adds "._" metadata files by default, and the app cannot read them.
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$tmp" -cf - nightshift | "$SPRITE" exec -s "$CTRL" --stdin -- bash -c '
   mkdir -p ~/nightshift ~/nightshift-data
   rm -rf ~/nightshift/apps ~/nightshift/packages ~/nightshift/capabilities
   tar -xf - -C ~
@@ -60,6 +61,12 @@ echo "3/3 Starting/restarting sprite-env service on :8080"
       --dir /home/sprite/nightshift \
       --http-port 8080
   fi
+  for _ in $(seq 1 20); do
+    curl -fsS -m 3 http://127.0.0.1:8080/api/health >/dev/null 2>&1 && { echo "Health check passed"; exit 0; }
+    sleep 1
+  done
+  echo "The app did not start. Read /.sprite/logs/services/nightshift-ctrl.log on the Sprite." >&2
+  exit 1
 '
 
 URL=$("$SPRITE" info -s "$CTRL" | awk '/^URL/{print $2}')

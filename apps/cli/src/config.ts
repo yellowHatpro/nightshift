@@ -75,7 +75,7 @@ export async function checkAuth({ url, password }: Config) {
 }
 
 export async function login(value: unknown) {
-  if (typeof value !== "string" || !URL.canParse(value)) throw new Error("Usage: nightshift login --url <url>");
+  if (typeof value !== "string" || !URL.canParse(value)) throw new Error("Usage: nightshift login <url>");
   const target = new URL(value);
   const local = ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname);
   if ((target.protocol !== "https:" && !(local && target.protocol === "http:")) ||
@@ -87,5 +87,9 @@ export async function login(value: unknown) {
   await checkServer(config);
   await checkAuth(config);
   writePrivate(file, JSON.stringify(config) + "\n");
-  console.log("Signed in to " + config.url);
+  console.log(`Signed in to ${config.url}
+
+Next:
+- Let agents work in a project: open its folder, then run "nightshift runner".
+- Use Nightshift from your agent in plain language: run "nightshift setup-mcp --install".`);
 }

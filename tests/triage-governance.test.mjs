@@ -250,7 +250,7 @@ test("ResourceGovernor enforces default 20% daytime reserve, 5% checkpoint headr
   // Summary distinguishes reported vs estimated and includes external visibility caveat
   const summary = governor.summary(["OpenCode"], () => 0, t0);
   assert.equal(summary.phaseUsage24h.discovery.reportedTokens, 2_000);
-  assert.match(summary.visibilityNotice, /cannot observe daytime subscription usage/);
+  assert.match(summary.visibilityNotice, /cannot see your other agent use/);
   db.close();
 });
 

@@ -10,7 +10,7 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "npm run build -w @nightshift/core && npm run build -w @nightshift/worker && npm run build -w @nightshift/ctrl && npm run build -w @nightshift/cli && npm run build -w @nightshift/mcp && npm run build -w @nightshift/web",
+    "build": "npm run build -w @nightshift/core && npm run build -w @nightshift/worker && npm run build -w @nightshift/ctrl && npm run build -w @nightshift/cli && npm run build -w @nightshift/mcp && npm run build -w @nightshift/web && node scripts/pack-cli.mjs",
     "build:backend": "npm run build -w @nightshift/core && npm run build -w @nightshift/worker && npm run build -w @nightshift/ctrl && npm run build -w @nightshift/cli && npm run build -w @nightshift/mcp",
     "dev:worker": "npm run dev -w @nightshift/worker",
     "dev:ctrl": "npm run dev -w @nightshift/ctrl",

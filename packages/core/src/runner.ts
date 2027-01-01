@@ -22,6 +22,17 @@ export const RunRequestSchema = z.object({
   context: z.string().optional(),
   /** What failed in the attempt before this one. */
   feedback: z.string().optional(),
+  /** The last steps of an agent that started this task in an earlier run. */
+  handover: z.object({ agent: z.string().optional(), steps: z.array(z.string()) }).optional(),
+  /** The agents for this run, in the order in which they work. Without it, the runner uses its own order. */
+  agents: z.array(AgentNameSchema).optional(),
+  /**
+   * plan: divide the goal into parts, and change nothing.
+   * merge: combine the branches in `merge`. An agent works only when there is a conflict or a failed test.
+   */
+  mode: z.enum(["plan", "merge"]).optional(),
+  /** Branches of other parts to add before the work starts. */
+  merge: z.array(z.string()).optional(),
   lastAttempt: z.boolean(),
   timeLimitSec: z.number().positive(),
   budgetUsd: z.number().positive(),
@@ -30,11 +41,13 @@ export type RunRequest = z.infer<typeof RunRequestSchema>;
 
 export const RunnerPollSchema = z.object({
   runnerId: z.string().min(8).max(80),
-  /** The agents of this runner. The first one that can work does the work. */
+  /** The agents of this runner, in its own order. */
   agents: z.array(AgentNameSchema).min(1).max(10),
   repositories: z.array(z.string().regex(REPOSITORY_NAME)).min(1).max(50),
   /** The repositories that come from GitHub, so this runner can open a pull request. */
   onGitHub: z.array(z.string().regex(REPOSITORY_NAME)).max(50).default([]),
+  /** What this version of the runner knows. An older runner sends nothing. */
+  can: z.array(z.string().max(40)).max(20).default([]),
   runs: z
     .array(
       z.object({
@@ -65,6 +78,8 @@ export interface RunnerOrders {
   stop: string[];
   /** Agents of this runner that are at a limit, so they must not work now. */
   paused: Array<{ agent: string; why: "limit" | "allowance" }>;
+  /** Agents that the user turned off. They do not start work, but they finish the work that they do now. */
+  off: string[];
   pullRequests: PullRequestOrder[];
   /** Suggested wait before the next poll. Longer when idle so a Sprite can sleep. */
   nextPollMs?: number;
@@ -114,6 +129,8 @@ export const RunResultSchema = z.object({
   /** The action that the agent did not take, because it is not easy to undo. */
   stoppedBefore: z.string().max(2000).default(""),
   changes: ChangeSetSchema.optional(),
+  /** The plan as JSON text, after a run with the mode "plan". */
+  plan: z.string().max(100_000).optional(),
   diff: z.string().max(300_000).default(""),
   /** Missing when the repository has no test command, or when the tests did not start. */
   test: z

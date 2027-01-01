@@ -10,7 +10,7 @@ export interface DagValidationResult {
  * Validates that a planned DAG has unique keys, valid dependency references,
  * no cycles, and respects maxTasks.
  */
-export function validatePlanDag(tasks: PlannedTask[], maxTasks = 10): DagValidationResult {
+export function validatePlanDag(tasks: Array<Pick<PlannedTask, "key" | "dependsOn">>, maxTasks = 10): DagValidationResult {
   const errors: string[] = [];
   if (tasks.length === 0) {
     return { valid: false, errors: ["Plan must include at least one task."], topologicalOrder: [] };
@@ -19,7 +19,7 @@ export function validatePlanDag(tasks: PlannedTask[], maxTasks = 10): DagValidat
     errors.push(`Plan has ${tasks.length} tasks, exceeding maxTasks (${maxTasks}).`);
   }
 
-  const byKey = new Map<string, PlannedTask>();
+  const byKey = new Map<string, Pick<PlannedTask, "key" | "dependsOn">>();
   for (const t of tasks) {
     if (byKey.has(t.key)) {
       errors.push(`Duplicate task key: "${t.key}".`);

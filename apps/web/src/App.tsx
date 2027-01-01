@@ -1,5 +1,6 @@
+import { InstallBanner } from "./components/RunnerSetup";
 import { Columns3, FolderGit2, List, PanelLeft, Play, Plus, Settings2, SquareChartGantt, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
 import { api, onPasswordNeeded, watchBoard, type Board, type BoardCard, type BoardColumn, type Workspace } from "./api";
 import { Briefing } from "./components/Briefing";
 import { Agents } from "./components/Agents";
@@ -9,6 +10,7 @@ import { Overview } from "./components/Overview";
 import { Palette, type Command } from "./components/Palette";
 import { ProjectsPage } from "./components/Projects";
 import { deriveProjects, matchesProject, ProjectBadge, type ProjectItem } from "./components/ProjectSwitcher";
+import { Presence } from "./components/Presence";
 import { PAGES, Sidebar, toDo, type Page } from "./components/Sidebar";
 import { TaskDetail } from "./components/TaskDetail";
 import { Files, ListView, Memory, Timeline } from "./components/Views";
@@ -225,40 +227,44 @@ export function App() {
 
   return (
     <div className="shell">
-      {side.shown && (
-        <>
-          <aside className="sidebar" style={{ width: side.width }} aria-label="Sidebar">
-            <Sidebar
-              board={board}
-              cards={projectCards}
-              projects={projects}
-              selectedProjectKey={activeProject?.key ?? ""}
-              health={health}
-              now={now}
-              page={openCard ? undefined : page}
-              openId={openCard?.id}
-              onHide={() => side.setShown(false)}
-              onSearch={() => setDialog("palette")}
-              onSelectProject={selectProject}
-              onPage={openPage}
-              onOpen={openTask}
-              onCreateTask={() => setDialog("add")}
-              onSystem={() => setDialog("status")}
-            />
-          </aside>
-          <Resizer width={side.width} onResize={side.resize} onHide={() => side.setShown(false)} />
-          <button type="button" className="scrim" aria-label="Hide the sidebar" onClick={() => side.setShown(false)} />
-        </>
-      )}
+      {/* The sidebar stays on the page, so it can slide. When it is hidden, no key or click can reach it. */}
+      <div className={`side ${side.shown ? "" : "side-hidden"}`} inert={!side.shown} style={{ "--side": `${side.width}px` } as CSSProperties}>
+        <aside className="sidebar" aria-label="Sidebar">
+          <Sidebar
+            board={board}
+            cards={projectCards}
+            projects={projects}
+            selectedProjectKey={activeProject?.key ?? ""}
+            health={health}
+            now={now}
+            page={openCard ? undefined : page}
+            openId={openCard?.id}
+            onHide={() => side.setShown(false)}
+            onSearch={() => setDialog("palette")}
+            onSelectProject={selectProject}
+            onPage={openPage}
+            onOpen={openTask}
+            onCreateTask={() => setDialog("add")}
+            onSystem={() => setDialog("status")}
+          />
+        </aside>
+        <Resizer width={side.width} onResize={side.resize} onHide={() => side.setShown(false)} />
+      </div>
+      <button type="button" className="scrim" aria-label="Hide the sidebar" hidden={!side.shown} onClick={() => side.setShown(false)} />
 
       <div className="window">
         <main className="pane">
           <header className="page-head">
-            {!side.shown && (
-              <button type="button" className="icon-button" aria-label="Show the sidebar" title={`Show the sidebar (${MOD}B)`} onClick={() => side.setShown(true)}>
-                <PanelLeft size={16} />
-              </button>
-            )}
+            <button
+              type="button"
+              className={`icon-button side-show ${side.shown ? "is-off" : ""}`}
+              inert={side.shown}
+              aria-label="Show the sidebar"
+              title={`Show the sidebar (${MOD}B)`}
+              onClick={() => side.setShown(true)}
+            >
+              <PanelLeft size={16} />
+            </button>
             <current.icon className="page-icon" size={22} strokeWidth={1.6} />
             <div className="page-title">
               <h1>
@@ -276,9 +282,12 @@ export function App() {
                 <input type="search" className="find" placeholder="Filter" aria-label={`Filter ${current.label}`} value={query} onChange={(e) => setQuery(e.target.value)} />
               )}
               {board && <Night board={board} />}
-              <button type="button" className="icon-button icon-boxed" aria-label="Create a task" title="Create a task (N)" onClick={() => setDialog("add")}>
-                <Plus size={16} />
-              </button>
+              {/* On the Projects page, "Attach repository" is the only button with a plus. */}
+              {page !== "projects" && (
+                <button type="button" className="icon-button icon-boxed" aria-label="Create a task" title="Create a task (N)" onClick={() => setDialog("add")}>
+                  <Plus size={16} />
+                </button>
+              )}
             </div>
           </header>
           {openTabs.length > 0 && (
@@ -308,8 +317,9 @@ export function App() {
               </button>
             </p>
           )}
+          {board && !openCard && page === "tasks" && !board.agents.some((a) => a.connected) && <InstallBanner />}
           {openCard ? (
-            <TaskDetail key={openCard.id} card={openCard} now={now} version={version} />
+            <TaskDetail key={openCard.id} card={openCard} agents={board?.agents ?? []} now={now} version={version} onOpen={openTask} />
           ) : page !== "tasks" ? (
             <>
               {page === "briefing" ? (
@@ -383,13 +393,9 @@ export function App() {
         </main>
       </div>
 
-      {message && (
-        <p className="toast" role="status">
-          {message}
-        </p>
-      )}
-      {dialog === "palette" && <Palette commands={commands()} onClose={() => setDialog(null)} />}
-      {dialog === "projects" && (
+      <Toast message={message} />
+      <Presence>{dialog === "palette" && <Palette commands={commands()} onClose={() => setDialog(null)} />}</Presence>
+      <Presence>{dialog === "projects" && (
         <ProjectSetup
           repositories={board?.repositories ?? []}
           github={hasGitHub}
@@ -404,17 +410,29 @@ export function App() {
             setTriageTarget(undefined);
           }}
         />
-      )}
-      {dialog === "add" && (
+      )}</Presence>
+      <Presence>{dialog === "add" && (
         <AddTask
-          repositories={board?.repositories ?? []}
-          defaultRepository={activeProject?.repositoryName}
+          projects={projects}
+          agents={board?.agents ?? []}
+          defaultRepository={activeProject && (activeProject.repositoryName ?? activeProject.label)}
           onClose={() => setDialog(null)}
         />
-      )}
-      {dialog === "status" && <SystemStatus health={health} repositories={board?.repositories ?? []} onClose={() => setDialog(null)} />}
-      {password && <PasswordDialog wasWrong={password.wasWrong} onSubmit={password.done} onClose={password.stop} />}
+      )}</Presence>
+      <Presence>{dialog === "status" && <SystemStatus health={health} repositories={board?.repositories ?? []} onClose={() => setDialog(null)} />}</Presence>
+      <Presence>{password && <PasswordDialog wasWrong={password.wasWrong} onSubmit={password.done} onClose={password.stop} />}</Presence>
     </div>
+  );
+}
+
+/** A short message. The text stays during the exit. */
+function Toast({ message }: { message: string }) {
+  const [text, setText] = useState(message);
+  if (message && message !== text) setText(message);
+  return (
+    <p className="toast" role="status" hidden={!message}>
+      {text}
+    </p>
   );
 }
 
@@ -426,6 +444,7 @@ function Resizer({ width, onResize, onHide }: { width: number; onResize: (w: num
     if (!from.current) return;
     if (e.clientX < SIDE.min / 2) {
       onResize(from.current);
+      from.current = 0;
       onHide();
     } else onResize(e.clientX);
   };

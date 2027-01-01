@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useModal } from "./Presence";
 
 export interface Command {
   id: string;
@@ -17,11 +18,7 @@ export function Palette({ commands, onClose }: { commands: Command[]; onClose: (
   const found = commands.filter((c) => words.every((w) => `${c.label} ${c.hint ?? ""}`.toLowerCase().includes(w))).slice(0, 50);
   const active = Math.min(index, found.length - 1);
 
-  useEffect(() => {
-    const dialog = ref.current!;
-    if (!dialog.open) dialog.showModal();
-    return () => dialog.close();
-  }, []);
+  useModal(ref);
   useEffect(() => {
     ref.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [active]);

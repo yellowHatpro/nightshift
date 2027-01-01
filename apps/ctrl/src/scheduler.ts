@@ -18,7 +18,8 @@ import { listBoard } from "./board.js";
 import type { TaskExecutor } from "./agent-loop.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftDB } from "./db.js";
-import { REPOSITORY_PLAN, type RepositoryJobs } from "./repository-job.js";
+import { isFinished } from "./goals.js";
+import { repositoryPlan, type RepositoryJobs } from "./repository-job.js";
 import type { DagPlanner } from "./planner.js";
 import type { ResourceGovernor } from "./resource-governor.js";
 import { withSpriteKeepAwake } from "./sprite-task.js";
@@ -113,7 +114,8 @@ export class JobScheduler {
     });
   }
 
-  createAndDispatchJob(input: CreateJobInput): { job: Job; donePromise: Promise<Job> } {
+  /** `part` links the job to the goal that it is a part of. */
+  createAndDispatchJob(input: CreateJobInput, part?: Pick<Job, "id" | "goalId" | "after">): { job: Job; donePromise: Promise<Job> } {
     const now = new Date().toISOString();
     const job: Job = {
       id: `job_${crypto.randomBytes(4).toString("hex")}`,
@@ -141,8 +143,11 @@ export class JobScheduler {
       priority: input.priority ?? "normal",
       source: input.source,
       repository: input.repository,
+      preferredAgent: input.preferredAgent,
+      goal: input.goal ? { parts: [], approved: false } : undefined,
       choices: [],
       createdAt: now,
+      ...part,
     };
 
     if (input.hold) {
@@ -212,9 +217,9 @@ export class JobScheduler {
     this.waiters.delete(job.id);
   }
 
-  /** Starts every job that the user agreed to on the board. */
+  /** Starts every job that the user agreed to on the board. A goal starts with all its parts. */
   startNight(ids?: Set<string>): Job[] {
-    const ready = this.db.listJobsByStatus(["READY"]).filter((job) => !ids || ids.has(job.id));
+    const ready = this.db.listJobsByStatus(["READY"]).filter((job) => !ids || ids.has(job.id) || ids.has(job.goalId ?? ""));
     const queuedAt = new Date().toISOString();
     for (const job of ready) {
       this.db.updateJob(job.id, { status: "QUEUED", queuedAt, completedAt: undefined });
@@ -286,7 +291,7 @@ export class JobScheduler {
           createdAt: now,
         });
       }
-      this.db.updateJob(job.id, { acceptance: "ACCEPTED" });
+      for (const done of [job, ...this.db.listParts(job.id).filter((p) => p.status === "COMPLETED")]) this.db.updateJob(done.id, { acceptance: "ACCEPTED" });
       this.db.appendEvent({
         jobId: job.id,
         level: "success",
@@ -392,6 +397,11 @@ export class JobScheduler {
     const job = this.db.getJob(jobId);
     const from = job && boardColumn(job, this.db.listStagedActions(jobId));
     if (!job || !from) throw new Error("This task is not on the board");
+    if (job.goal && job.status === "AWAITING_PLAN_APPROVAL" && (to === "tonight" || to === "working")) {
+      const parts = this.approveGoal(jobId);
+      if (to === "working") this.startNight(new Set([jobId]));
+      return { message: `You approved the plan. Its ${parts.length === 1 ? "part is" : `${parts.length} parts are`} on the board.` };
+    }
     const starts = this.isStarting(jobId);
 
     let message: string | undefined;
@@ -401,6 +411,7 @@ export class JobScheduler {
       else this.holdIn(job, to);
     }
     this.placeOnBoard(jobId, to, beforeId);
+    if (to === "working" && job.goal?.approved) this.startNight(new Set([jobId]));
     this.pump();
     if (to === "working" && from !== to && this.db.getJob(jobId)?.status === "QUEUED" && !this.isStarting(jobId)) {
       message =
@@ -556,7 +567,75 @@ export class JobScheduler {
     });
     const cancelled = this.db.getJob(jobId)!;
     if (!this.activeJobs.has(jobId)) this.settle(cancelled);
+    // Without its goal, the rest of the work has no use. Finished parts stay.
+    for (const part of this.db.listParts(jobId)) if (!isFinished(part)) this.cancelJob(part.id);
+    // A part that waited for this one can start now.
+    this.pump();
     return cancelled;
+  }
+
+  /** Makes one task for each part of the plan. `keep` has the keys of the parts that the user wants. The default is all parts. */
+  approveGoal(jobId: string, keep?: string[]): Job[] {
+    const job = this.db.getJob(jobId);
+    if (!job?.goal || job.status !== "AWAITING_PLAN_APPROVAL") throw new Error("This goal has no plan that waits for approval");
+    const all = new Map(job.goal.parts.map((p) => [p.key, p]));
+    const parts = job.goal.parts.filter((p) => !keep || keep.includes(p.key));
+    if (parts.length === 0) throw new Error("Select one or more parts");
+    const ids = new Map(parts.map((p) => [p.key, `job_${crypto.randomBytes(4).toString("hex")}`]));
+    // When a part is not wanted, the parts before it take its place.
+    const before = (key: string): string[] => (ids.has(key) ? [ids.get(key)!] : (all.get(key)?.after ?? []).flatMap(before));
+
+    this.db.deleteTasksForJob(jobId);
+    this.db.updateJob(jobId, {
+      status: "READY",
+      goal: { parts, approved: true },
+      place: undefined,
+      queuedAt: undefined,
+      startedAt: undefined,
+      completedAt: undefined,
+    });
+    this.db.appendEvent({ jobId, level: "success", type: "plan.approved", message: `You approved the plan with ${parts.length} ${parts.length === 1 ? "part" : "parts"}.` });
+    return parts.map((p, i) => {
+      const others = parts.filter((o) => o !== p).map((o) => `- ${o.title}`);
+      return this.createAndDispatchJob(
+        {
+          title: p.title,
+          objective: p.objective,
+          context: [
+            `This is part ${i + 1} of ${parts.length} of a larger goal. Do only this part.`,
+            others.length > 0 && `Other agents do these parts:\n${others.join("\n")}`,
+            `The full goal, for your information only:\n${job.title}\n${job.objective}`,
+            job.context,
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+            .slice(0, 16000),
+          domainHint: job.domainHint,
+          constraints: { ...job.constraints, approvalMode: "stage_for_briefing" },
+          allowedConnectors: job.allowedConnectors,
+          priority: job.priority,
+          source: job.source,
+          repository: job.repository,
+          hold: true,
+        },
+        { id: ids.get(p.key)!, goalId: jobId, after: [...new Set(p.after.flatMap(before))] },
+      ).job;
+    });
+  }
+
+  /** Asks an agent for a different plan. */
+  changePlan(jobId: string, comment: string): Job {
+    const job = this.db.getJob(jobId);
+    if (!job?.goal || job.status !== "AWAITING_PLAN_APPROVAL") throw new Error("This goal has no plan that waits for approval");
+    const last = job.goal.parts.map((p) => `- ${p.title}${p.after.length > 0 ? ` (after ${p.after.join(", ")})` : ""}`).join("\n");
+    this.db.appendEvent({ jobId, level: "info", type: "plan.requested", message: `You asked for a different plan: ${comment}` });
+    this.db.updateJob(jobId, {
+      goal: { parts: [], approved: false },
+      context: [job.context, `The last plan had these parts:\n${last}\nThe user wants this change to the plan:\n${comment}`].filter(Boolean).join("\n\n").slice(-16000),
+      startedAt: undefined,
+    });
+    void this.enqueue(jobId);
+    return this.db.getJob(jobId)!;
   }
 
   approvePlanAndResume(jobId: string): Promise<Job> {
@@ -606,7 +685,7 @@ export class JobScheduler {
         });
 
         const { plan, mode, costUsd } = job.repository
-          ? { plan: REPOSITORY_PLAN, mode: "fixed", costUsd: 0 }
+          ? { plan: repositoryPlan(job), mode: "fixed", costUsd: 0 }
           : await this.planner.planJob(job, this.capabilities.list(), memories);
         // Do not save this plan. A later run must plan again, so that the user can still approve the plan.
         if (this.stoppedJobs.has(jobId)) return this.db.getJob(jobId)!;
@@ -644,7 +723,7 @@ export class JobScheduler {
           meta: { taskCount: taskNodes.length, mode },
         });
 
-        if (job.constraints.approvalMode === "approve_plan") {
+        if (job.constraints.approvalMode === "approve_plan" && !job.goal) {
           this.db.updateJob(jobId, { status: "AWAITING_PLAN_APPROVAL" });
           this.db.appendEvent({
             jobId,

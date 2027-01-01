@@ -51,6 +51,12 @@ export interface BoardCard {
   workspace?: string;
   /** The agent that works in the repository. */
   agent?: string;
+  /** The agent that the user selected to work first. */
+  preferredAgent?: string;
+  /** The goal that this task is a part of, and its progress. */
+  goal?: { id: string; title: string; done: number; total: number };
+  /** The parts of this goal. Empty until the user approves the plan. */
+  parts?: Array<{ id: string; title: string; column: BoardColumn; status: Job["status"] }>;
   changes?: ChangeSet;
   /** The task writes prepared content, because no model is connected. */
   sample: boolean;
@@ -86,6 +92,7 @@ export interface Allowance {
 export interface AgentState {
   name: string;
   connected: boolean;
+  enabled: boolean;
   paused?: { why: "limit" | "allowance" | "cutoff"; until: string };
   needsAccess: boolean;
   allowance: Allowance;
@@ -246,6 +253,9 @@ export interface NewTask {
   priority: Priority;
   timeLimitSec: number;
   repository?: string;
+  preferredAgent?: string;
+  /** An agent makes a plan first. This starts at once, so that the user can approve the plan before the night. */
+  goal?: boolean;
 }
 
 export const api = {
@@ -290,19 +300,21 @@ export const api = {
   ) => request<{ memory: MemoryRecord }>("PATCH", `/api/memories/${encodeURIComponent(id)}`, patch),
   deleteMemory: (id: string) => request<{ ok: boolean }>("DELETE", `/api/memories/${encodeURIComponent(id)}`),
   job: (id: string) => request<JobDetail>("GET", `/api/jobs/${id}`),
-  addTask: ({ title, objective, priority, timeLimitSec, repository }: NewTask) =>
+  addTask: ({ title, objective, priority, timeLimitSec, repository, preferredAgent, goal }: NewTask) =>
     request("POST", "/api/jobs", {
       title,
       objective,
       priority,
       source: "You",
-      hold: true,
+      hold: !goal,
+      goal,
       repository: repository ? { name: repository } : undefined,
+      preferredAgent,
       constraints: { maxDurationSec: timeLimitSec },
     }),
   addGitHubIssues: (repo: string) => request<{ added: number }>("POST", "/api/import/github", { repo }),
-  startGitHubTriage: (repo: string, repositoryName?: string | null, useLlm = false) =>
-    request<{ session: TriageSession }>("POST", "/api/triage/github", { repo, repositoryName, useLlm }),
+  startGitHubTriage: (repo: string, repositoryName?: string | null) =>
+    request<{ session: TriageSession }>("POST", "/api/triage/github", { repo, repositoryName }),
   applyTriage: (
     sessionId: string,
     answers: Record<string, string[]>,
@@ -323,7 +335,9 @@ export const api = {
   moveJob: (id: string, to: BoardColumn, before?: string) =>
     request<{ message?: string }>("POST", `/api/jobs/${id}/move`, { to, before }),
   continueJob: (id: string) => request("POST", `/api/jobs/${id}/continue`),
-  approvePlan: (id: string) => request("POST", `/api/jobs/${id}/approve-plan`),
+  /** For a goal, `parts` has the keys of the parts that the user wants. Without it, all parts count. */
+  approvePlan: (id: string, parts?: string[]) => request("POST", `/api/jobs/${id}/approve-plan`, { parts }),
+  changePlan: (id: string, comment: string) => request("POST", `/api/jobs/${id}/change-plan`, { comment }),
   cancelJob: (id: string) => request("POST", `/api/jobs/${id}/cancel`),
   reviewChoice: (id: string, choiceId: string, decision: "keep" | "change", instead?: string) =>
     request("POST", `/api/jobs/${id}/choices/${choiceId}`, { decision, instead }),
@@ -331,7 +345,13 @@ export const api = {
     request("POST", `/api/jobs/${id}/review`, { decision, comment, addedCriteria, hold: true }),
   decideAction: (id: string, decision: "approve" | "reject") => request<{ action: StagedAction }>("POST", `/api/staged-actions/${id}/${decision}`),
   openPullRequest: (id: string) => request("POST", `/api/jobs/${id}/pull-request`),
-  setAllowance: (agent: string, allowance: Allowance) => request("PUT", `/api/agents/${encodeURIComponent(agent)}/allowance`, allowance),
+  /** A null value removes the setting. A value that is not in the request does not change. */
+  setAllowance: (agent: string, allowance: { [K in keyof Allowance]?: Allowance[K] | null }) => request("PUT", `/api/agents/${encodeURIComponent(agent)}/allowance`, allowance),
+  turnAgent: (agent: string, enabled: boolean) => request("PATCH", `/api/agents/${encodeURIComponent(agent)}`, { enabled }),
+  /** The first agent works first. */
+  orderAgents: (names: string[]) => request("PUT", "/api/agents/order", { names }),
+  /** Null means any agent. */
+  setPreferredAgent: (id: string, preferredAgent: string | null) => request("PATCH", `/api/jobs/${id}`, { preferredAgent }),
   drill: () => request<DrillResult>("POST", "/api/drill/security"),
 };
 

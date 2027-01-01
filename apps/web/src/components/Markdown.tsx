@@ -1,11 +1,2 @@
-import { lazy, Suspense } from "react";
-
-const MarkdownBody = lazy(() => import("./MarkdownBody"));
-
-export function Markdown({ text }: { text: string }) {
-  return (
-    <Suspense fallback={<p className="prose">{text}</p>}>
-      <MarkdownBody text={text} />
-    </Suspense>
-  );
-}
+// The renderer is part of the main file. When it loads later, the page shows the raw text first.
+export { default as Markdown } from "./MarkdownBody";

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { defaultCommands, repoCommand } from "../apps/cli/dist/runner.js";
+import { installScript } from "../apps/ctrl/dist/install-script.js";
 
 function temporary(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nightshift-setup-"));
@@ -37,7 +38,7 @@ test("stack defaults, local overrides and ordered per-repo command flags", (t) =
   assert.throws(() => repoCommand(["a", "b"], 0, 3));
 });
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 
@@ -65,7 +66,7 @@ test("login verifies auth even on public health, protects config and shares it w
   await once(server, "listening");
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}`;
-  const args = ["login", "--url", url];
+  const args = ["login", url];
   const file = path.join(home, ".config/nightshift/config.json");
   assert.equal((await invoke(home, args, "wrong\n")).code, 1);
   assert.equal(fs.existsSync(file), false);
@@ -108,4 +109,22 @@ test("MCP installation preserves unrelated settings and keeps credentials out of
   const calls = fs.readFileSync(path.join(home, "calls"), "utf8");
   assert.match(calls, /mcp add --scope user nightshift -- /);
   assert.match(calls, /mcp add nightshift -- /);
+});
+
+test("one file installs the CLI with its MCP server", { skip: !fs.existsSync("apps/web/dist/nightshift.tgz") && "Run npm run build first" }, async (t) => {
+  const home = temporary(t);
+  const { status, stderr } = spawnSync("npm", ["install", "--global", "--offline", "--no-audit", "--no-fund", `--prefix=${home}/npm`, `--cache=${home}/cache`, path.resolve("apps/web/dist/nightshift.tgz")], { encoding: "utf8" });
+  assert.equal(status, 0, stderr);
+  const run = (...args) => spawnSync(path.join(home, "npm/bin/nightshift"), args, { encoding: "utf8", env: { HOME: home, PATH: path.dirname(process.execPath) } });
+  assert.match(run("--help").stdout, /nightshift login <url>/);
+  const [, server] = /"([^"]+mcp[^"]+index\.js)"/.exec(run("setup-mcp").stdout);
+  assert.ok(fs.existsSync(server));
+});
+
+test("the install script accepts only a plain host", () => {
+  for (const host of ["", "a.com$(id)", "a.com;id", "a.com/x", 'a.com"', "a.com\nid"]) assert.equal(installScript(host), undefined);
+  const script = installScript("night.example.com");
+  assert.match(script, /url="https:\/\/night\.example\.com"/);
+  assert.match(installScript("127.0.0.1:8080"), /url="http:\/\/127\.0\.0\.1:8080"/);
+  assert.equal(spawnSync("sh", ["-n"], { input: script }).status, 0);
 });

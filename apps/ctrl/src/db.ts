@@ -45,6 +45,10 @@ interface AgentRecord {
   limitedUntil?: string;
   needsAccess: boolean;
   allowance: AgentAllowance;
+  /** False when the user turned the agent off. */
+  enabled: boolean;
+  /** The place in the order of the user. A lower number works first. */
+  place?: number;
 }
 
 export interface PhaseUsageRecord {
@@ -81,6 +85,7 @@ export class NightshiftDB {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.migrate();
     this.addMissingJobColumns();
+    this.addMissingAgentColumns();
     this.addMissingMemoryColumns();
   }
 
@@ -343,10 +348,20 @@ export class NightshiftDB {
       acceptance: "TEXT NOT NULL DEFAULT 'UNREVIEWED'",
       revision: "INTEGER NOT NULL DEFAULT 1",
       external_ref_json: "TEXT",
+      preferred_agent: "TEXT",
+      goal_json: "TEXT",
+      goal_id: "TEXT",
+      after_json: "TEXT",
     };
     for (const [name, type] of Object.entries(columns)) {
       if (!existing.has(name)) this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
     }
+  }
+
+  private addMissingAgentColumns(): void {
+    const existing = new Set((this.db.prepare("PRAGMA table_info(agents)").all() as Array<{ name: string }>).map((c) => c.name));
+    if (!existing.has("enabled")) this.db.exec("ALTER TABLE agents ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
+    if (!existing.has("place")) this.db.exec("ALTER TABLE agents ADD COLUMN place INTEGER");
   }
 
   /** Adds scoped memory columns that older databases do not have. */
@@ -381,8 +396,8 @@ export class NightshiftDB {
           allowed_connectors_json, expected_deliverables_json, acceptance_criteria_json,
           trigger_json, status, spent_usd, summary, error, simulate_failure_once,
           created_at, started_at, completed_at, priority, source, choices_json, queued_at, repository_json,
-          acceptance, revision, external_ref_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          acceptance, revision, external_ref_json, preferred_agent, goal_json, goal_id, after_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.id,
@@ -411,6 +426,10 @@ export class NightshiftDB {
         job.acceptance ?? "UNREVIEWED",
         job.revision ?? 1,
         job.externalRef ? JSON.stringify(job.externalRef) : null,
+        job.preferredAgent ?? null,
+        job.goal ? JSON.stringify(job.goal) : null,
+        job.goalId ?? null,
+        job.after ? JSON.stringify(job.after) : null,
       );
   }
 
@@ -427,7 +446,7 @@ export class NightshiftDB {
           spent_usd = ?, summary = ?, error = ?,
           started_at = ?, completed_at = ?, priority = ?, choices_json = ?, queued_at = ?, place_json = ?,
           repository_json = ?, changes_json = ?,
-          agent = ?, pull_request_json = ?
+          agent = ?, preferred_agent = ?, pull_request_json = ?, goal_json = ?
         WHERE id = ?`,
       )
       .run(
@@ -450,7 +469,9 @@ export class NightshiftDB {
         merged.repository ? JSON.stringify(merged.repository) : null,
         merged.changes ? JSON.stringify(merged.changes) : null,
         merged.agent ?? null,
+        merged.preferredAgent ?? null,
         merged.pullRequest ? JSON.stringify(merged.pullRequest) : null,
+        merged.goal ? JSON.stringify(merged.goal) : null,
         id,
       );
   }
@@ -464,6 +485,12 @@ export class NightshiftDB {
     const rows = this.db
       .prepare("SELECT * FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT ?")
       .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapJob(r));
+  }
+
+  /** The parts of a goal that the user did not remove, in the order of the plan. */
+  listParts(goalId: string): Job[] {
+    const rows = this.db.prepare("SELECT * FROM jobs WHERE goal_id = ? AND status != 'CANCELLED' ORDER BY rowid").all(goalId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapJob(r));
   }
 
@@ -502,6 +529,10 @@ export class NightshiftDB {
       place: row.place_json ? JSON.parse(String(row.place_json)) : undefined,
       repository: row.repository_json ? JSON.parse(String(row.repository_json)) : undefined,
       agent: row.agent ? String(row.agent) : undefined,
+      preferredAgent: row.preferred_agent ? String(row.preferred_agent) : undefined,
+      goal: row.goal_json ? JSON.parse(String(row.goal_json)) : undefined,
+      goalId: row.goal_id ? String(row.goal_id) : undefined,
+      after: row.after_json ? JSON.parse(String(row.after_json)) : undefined,
       pullRequest: row.pull_request_json ? JSON.parse(String(row.pull_request_json)) : undefined,
       changes: row.changes_json ? JSON.parse(String(row.changes_json)) : undefined,
       createdAt: String(row.created_at),
@@ -553,6 +584,8 @@ export class NightshiftDB {
       limitedUntil: row?.limited_until ? String(row.limited_until) : undefined,
       needsAccess: Boolean(row?.needs_access),
       allowance: JSON.parse(String(row?.allowance_json ?? "{}")),
+      enabled: row?.enabled !== 0,
+      place: row?.place == null ? undefined : Number(row.place),
     };
   }
 
@@ -560,8 +593,8 @@ export class NightshiftDB {
     queueMicrotask(() => this.events.emit("change"));
     const merged = { ...this.getAgent(name), ...patch };
     this.db
-      .prepare("INSERT OR REPLACE INTO agents (name, limited_until, needs_access, allowance_json) VALUES (?, ?, ?, ?)")
-      .run(name, merged.limitedUntil ?? null, merged.needsAccess ? 1 : 0, JSON.stringify(merged.allowance));
+      .prepare("INSERT OR REPLACE INTO agents (name, limited_until, needs_access, allowance_json, enabled, place) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(name, merged.limitedUntil ?? null, merged.needsAccess ? 1 : 0, JSON.stringify(merged.allowance), merged.enabled ? 1 : 0, merged.place ?? null);
   }
 
   // ---- Tasks ----
@@ -634,6 +667,10 @@ export class NightshiftDB {
   getTask(id: string): TaskNode | null {
     const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as Record<string, unknown> | undefined;
     return row ? this.mapTask(row) : null;
+  }
+
+  deleteTasksForJob(jobId: string): void {
+    this.db.prepare("DELETE FROM tasks WHERE job_id = ?").run(jobId);
   }
 
   listTasksForJob(jobId: string): TaskNode[] {

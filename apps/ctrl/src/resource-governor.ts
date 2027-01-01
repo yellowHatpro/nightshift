@@ -238,7 +238,7 @@ export class ResourceGovernor {
       policy,
       morningCutoffStatus: cutoff,
       visibilityNotice:
-        "Reported numbers cover Nightshift runs only; Nightshift cannot observe daytime subscription usage outside Nightshift. The daytime reserve is a conservative safety margin, not a billing guarantee.",
+        "These numbers show only Nightshift runs. Nightshift cannot see your other agent use.",
       activeReservations: this.db.listActiveReservations(),
       phaseUsage24h,
       totalShiftCost24hUsd,

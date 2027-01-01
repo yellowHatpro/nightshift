@@ -603,8 +603,7 @@ export class TriageService {
     if (bugCount > 0) {
       focusOptions.push({
         id: "cat:bug",
-        label: `Bugs & stability (${bugCount})`,
-        description: "Prioritize bug fixes and correctness issues first",
+        label: "Bugs",
         recommended: true,
         count: bugCount,
       });
@@ -612,8 +611,7 @@ export class TriageService {
     if (enhCount > 0) {
       focusOptions.push({
         id: "cat:enhancement",
-        label: `Enhancements & features (${enhCount})`,
-        description: "Work on feature improvements and gameplay/UX upgrades",
+        label: "New features",
         recommended: bugCount === 0,
         count: enhCount,
       });
@@ -621,8 +619,7 @@ export class TriageService {
     if (goodFirstCount > 0) {
       focusOptions.push({
         id: "label:good first issue",
-        label: `Quick wins · good first issue (${goodFirstCount})`,
-        description: "Smaller, lower-risk tasks that fit tight budgets",
+        label: "Small, easy tasks",
         recommended: false,
         count: goodFirstCount,
       });
@@ -630,16 +627,14 @@ export class TriageService {
     if (a11yCount > 0) {
       focusOptions.push({
         id: "label:accessibility",
-        label: `Accessibility & readability (${a11yCount})`,
-        description: "Focus on accessibility and responsive UX issues",
+        label: "Accessibility",
         recommended: false,
         count: a11yCount,
       });
     }
     focusOptions.push({
       id: "all_clear",
-      label: `All clear eligible issues (${clearCount})`,
-      description: "Queue every issue with clear requirements and a verification path",
+      label: "Everything with clear details",
       recommended: bugCount === 0 && enhCount === 0,
       count: clearCount,
     });
@@ -647,8 +642,7 @@ export class TriageService {
     questions.push({
       id: "focus",
       kind: "multi",
-      prompt: `Found ${candidates.length} untriaged open issue${candidates.length === 1 ? "" : "s"} in ${workspace.slug}. Which types of work should Nightshift prioritize tonight?`,
-      rationale: "Deterministic classification based on issue labels, file references, and acceptance criteria.",
+      prompt: "What should the agents work on?",
       options: focusOptions,
       defaultOptionIds: bugCount > 0 ? ["cat:bug"] : ["all_clear"],
     });
@@ -659,27 +653,26 @@ export class TriageService {
       questions.push({
         id: "stale",
         kind: "single",
-        prompt: `${staleCount} issue${staleCount === 1 ? " has" : "s have"} been unattended for ${workspace.policy.staleDays}+ days. How should Nightshift handle stale issues?`,
-        rationale: "Replies and closures are always staged for your 1-click approval.",
+        prompt: `${staleCount} old issue${staleCount === 1 ? "" : "s"} (no activity for ${workspace.policy.staleDays} days)`,
         options: [
           {
             id: "skip",
-            label: "Skip stale issues for now (Recommended)",
-            description: "Focus tonight's shift on active issues",
+            label: "Skip",
+            description: "Nightshift does nothing with these issues tonight.",
             recommended: true,
             count: staleCount,
           },
           {
             id: "stage_reply",
-            label: "Stage polite status-check replies for my approval",
-            description: "Creates approval cards before posting any GitHub comment",
+            label: "Draft a reply",
+            description: "Nightshift asks if the issue is still needed. You approve each reply first.",
             recommended: false,
             count: staleCount,
           },
           {
             id: "stage_close",
-            label: "Stage close-as-stale proposals for my approval",
-            description: "Creates approval cards before closing any issue",
+            label: "Close",
+            description: "You approve each issue before Nightshift closes it.",
             recommended: false,
             count: staleCount,
           },
@@ -694,19 +687,19 @@ export class TriageService {
       questions.push({
         id: "ambiguous",
         kind: "single",
-        prompt: `${ambiguousCount} issue${ambiguousCount === 1 ? " looks" : "s look"} underspecified or missing acceptance criteria. What should Nightshift do?`,
+        prompt: `${ambiguousCount} unclear issue${ambiguousCount === 1 ? "" : "s"}`,
         options: [
           {
             id: "defer",
-            label: "Defer ambiguous issues for clarification (Recommended)",
-            description: "Avoid burning overnight quota on unclear specs",
+            label: "Skip",
+            description: "Agents do not use tokens on issues without clear details.",
             recommended: true,
             count: ambiguousCount,
           },
           {
             id: "queue_careful",
-            label: "Include them with reversible defaults & flag choices in Needs attention",
-            description: "Only safe reversible edits; anything unclear stops in Needs you",
+            label: "Include",
+            description: "Agents make a safe choice and show it to you in the morning.",
             recommended: false,
             count: ambiguousCount,
           },
@@ -720,27 +713,24 @@ export class TriageService {
     questions.push({
       id: "triaged_label",
       kind: "single",
-      prompt: `How should Nightshift mark triaged issues with "${workspace.policy.triagedLabel}"?`,
-      rationale: "Auto-apply is disabled by default and never authorizes comments, closures, edits, or issue creation.",
+      prompt: "Label the issues on GitHub",
       options: [
         {
           id: "stage_label",
-          label: `Stage "${workspace.policy.triagedLabel}" label writes for 1-click approval (Recommended)`,
-          description: "Keeps every GitHub write behind explicit approval",
+          label: "Ask me first",
+          description: `You approve each "${workspace.policy.triagedLabel}" label.`,
           recommended: !autoOn,
         },
         {
           id: "auto_label",
-          label: `Auto-apply ONLY the reversible "${workspace.policy.triagedLabel}" label`,
-          description: autoOn
-            ? "Enabled on this workspace (reversible label writes only)"
-            : "Requires enabling the per-workspace reversible-label toggle",
+          label: "Automatic",
+          description: `Nightshift adds only the "${workspace.policy.triagedLabel}" label. It asks you before all other changes.`,
           recommended: autoOn,
         },
         {
           id: "local_only",
-          label: "Track triaged state locally in Nightshift only",
-          description: "Zero GitHub label writes",
+          label: "No label",
+          description: "Nightshift changes nothing on GitHub.",
           recommended: false,
         },
       ],

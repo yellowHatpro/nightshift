@@ -11,6 +11,12 @@ import { runCommand } from "./process.js";
 import { githubName, openPullRequest } from "./pull-request.js";
 import { openRepository, Workspace, type Changes, type Repository } from "./workspace.js";
 
+/** The last steps of the agent before this one. */
+interface Handover {
+  agent?: string;
+  steps: string[];
+}
+
 /** The parts of the runner messages that this file uses. The full types are in packages/core/src/runner.ts. */
 interface RunRequest {
   id: string;
@@ -21,6 +27,10 @@ interface RunRequest {
   objective: string;
   context?: string;
   feedback?: string;
+  handover?: Handover;
+  agents?: string[];
+  mode?: "plan" | "merge";
+  merge?: string[];
   lastAttempt: boolean;
   timeLimitSec: number;
   budgetUsd: number;
@@ -30,6 +40,8 @@ interface Orders {
   start: RunRequest[];
   stop: string[];
   paused: Array<{ agent: string; why: "limit" | "allowance" }>;
+  /** Older control services do not send this. */
+  off?: string[];
   pullRequests: Array<{ id: string; jobId: string; repository: string; title: string; body: string }>;
   nextPollMs?: number;
 }
@@ -50,6 +62,7 @@ interface RunResult extends Partial<Report> {
   onWorker?: { archive: string } | { error: string };
   changes?: Changes;
   diff?: string;
+  plan?: string;
   test?: { command: string; passed: boolean; output: string; durationMs: number };
 }
 
@@ -84,6 +97,8 @@ interface RunnerSetup {
   agents: AgentChoice[];
   /** The agents that must not work now. The control service knows their limits. */
   paused: Map<string, "limit" | "allowance">;
+  /** The agents that the user turned off on the board. They start no new work. */
+  off: Set<string>;
   checkOnWorker: boolean;
 }
 
@@ -93,7 +108,8 @@ Lets Nightshift change code in your repositories with an agent on this computer.
 Each task works in a separate copy, on its own branch. Your folder does not change, and nothing is pushed.
 
   --agent  The agent that does the work: ${Object.keys(AGENTS).join(", ")}. Omit to use all installed agents.
-           Use it again for more agents. The first one works first. At its limit, the next one continues.
+           Use it again for more agents. Each free agent takes a task. At its limit, another one continues.
+           You set the order of the agents on the board.
            To set a model, add it after "=", for example --agent pi=openrouter/<model>.
   --model  The model, when you use one agent. The default is the model of the agent.
   --repo   A Git repository to offer. Use it again for more repositories. The default is the current folder.
@@ -154,13 +170,47 @@ export function repoCommand(values: string[] | undefined, index: number, count: 
   return values[index];
 }
 
-function promptFor(request: RunRequest, earlierWork: boolean): string {
+/** The next agent reads this before it continues the work of another agent. */
+function earlierPart(hasChanges: boolean, { agent, steps }: Handover): string {
+  return [
+    `## Earlier work\nAn agent started this task and stopped before the end.${hasChanges ? " Its changes are already in the folder. Read them first, keep what is correct, and complete the task." : ""}`,
+    steps.length > 0 && `The last steps of ${agent ?? "that agent"}, for your information only:\n${steps.map((s) => `- ${s}`).join("\n")}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+const PLAN_FILE = ".nightshift-plan.json";
+const PLAN_TASK = `## Your task now: make a plan, and change no code
+The text above is a large goal. Read the repository first. Then divide the goal into parts for different coding agents.
+- Use the smallest number of parts that helps, from 1 to 8. If one agent can do the goal well, use one part.
+- Each agent sees only the objective of its part. Write it as a list of 2 to 6 lines that start with "- ". Use at most 15 words in each line.
+- In the objective, give the files, the names that other parts use, and the cases to test. Leave out everything that the agent can read in the repository, and everything that is true for all parts.
+- Parts without "after" run at the same time in separate copies. Parts that change the same files must not run at the same time. Put one after the other.
+- After each part, all the tests of the repository must pass.
+- "after" has the keys of the parts that must be complete first. Their work is then in the folder.
+- No one can answer a question. Write each assumption in "summary", and leave "choices" empty.
+Write the plan to the file ${PLAN_FILE} in the current folder, and change no other file. Use this form:
+{"parts": [{"key": "api", "title": "Add the API", "objective": "...", "after": []}, {"key": "ui", "title": "Add the page", "objective": "...", "after": ["api"]}]}
+In "summary", describe the plan. Do not explain each part.`;
+
+/** Reads the plan of the agent. A link can point to a file outside the copy, so only a normal file counts. */
+function readPlan(folder: string): string | undefined {
+  const file = path.join(folder, PLAN_FILE);
+  const info = fs.lstatSync(file, { throwIfNoEntry: false });
+  return info?.isFile() && info.size <= 90_000 ? hideHome(fs.readFileSync(file, "utf8")) : undefined;
+}
+
+function promptFor(request: RunRequest, hasChanges: boolean, handover: Handover, conflicts: string[]): string {
   return [
     `# ${request.title}`,
     request.objective,
+    request.mode === "plan" && PLAN_TASK,
+    request.mode === "merge" && "## Your task now\nOther agents did all the parts of this goal, and their work is together in this folder. Make the parts work together. Do not start again.",
+    conflicts.length > 0 && `## Conflicts\nThe work of different agents does not fit together in these files. Keep the purpose of both sides, and remove all conflict marks:\n${conflicts.map((c) => `- ${c}`).join("\n")}`,
     request.context && `## Context\n${request.context}`,
-    earlierWork && !request.feedback && "## Earlier work\nAn agent started this task and stopped before the end. Its changes are already in the folder. Read them first, keep what is correct, and complete the task.",
-    request.feedback && `## The last attempt failed\nYour earlier changes are still in the folder. Fix this:\n${request.feedback}`,
+    !request.feedback && (hasChanges || handover.steps.length > 0) && earlierPart(hasChanges, handover),
+    request.feedback && `## The last attempt failed\n${request.mode === "plan" ? "Write the plan again" : "Your earlier changes are still in the folder"}. Fix this:\n${request.feedback}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -172,11 +222,19 @@ async function shell(command: string, cwd: string, timeoutMs: number, signal: Ab
   return { ...res, durationMs: Date.now() - started };
 }
 
+/** The agents of this run in the order of the control service. An agent that it does not name does not work. */
+function agentsFor(setup: RunnerSetup, request: RunRequest): AgentChoice[] {
+  if (!request.agents) return setup.agents;
+  return request.agents.flatMap((name) => setup.agents.find((a) => a.agent.name === name) ?? []);
+}
+
 /** Lets the agents work, one after the other, until one of them completes the task. */
-async function work(setup: RunnerSetup, workspace: Workspace, request: RunRequest, run: ActiveRun, timeLeft: () => number): Promise<RunResult> {
+async function work(setup: RunnerSetup, workspace: Workspace, request: RunRequest, run: ActiveRun, timeLeft: () => number, conflicts: string[] = []): Promise<RunResult> {
   let waits = false;
   const problems: string[] = [];
-  for (const { agent, model, sandbox } of setup.agents) {
+  let handover: Handover = request.handover ?? { steps: [] };
+  for (const { agent, model, sandbox } of agentsFor(setup, request)) {
+    if (setup.off.has(agent.name)) continue;
     if (setup.paused.has(agent.name)) {
       waits = true;
       continue;
@@ -184,23 +242,28 @@ async function work(setup: RunnerSetup, workspace: Workspace, request: RunReques
     const use: AgentUse = { agent: agent.name, tokens: 0, costUsd: 0 };
     const spent = run.usage.reduce((sum, u) => sum + u.costUsd, 0);
     const stopAgent = new AbortController();
-    const earlierWork = (await workspace.changes()).changes.files.length > 0;
+    // The combined work of other parts is not the unfinished work of an earlier agent.
+    const earlierWork = !request.mode && (await workspace.changes()).changes.files.length > 0;
     if (problems.length > 0 || waits) say(`${agent.name} continues ${request.title}`);
     run.usage.push(use);
     run.stopAgent = stopAgent;
     run.activity = "Reads the task";
+    const steps: string[] = [];
     let done: AgentResult;
     try {
       done = await agent.run({
         folder: workspace.folder,
         scratch: workspace.newScratch(),
-        prompt: promptFor(request, earlierWork),
+        prompt: promptFor(request, earlierWork, handover, conflicts),
         timeoutMs: timeLeft(),
         budgetUsd: Math.max(0.01, request.budgetUsd - spent),
         model,
         sandbox,
         signal: AbortSignal.any([run.stop.signal, stopAgent.signal]),
-        onActivity: (text) => (run.activity = text),
+        onActivity: (text) => {
+          run.activity = text;
+          if (steps.at(-1) !== text) steps.push(text.slice(0, 300));
+        },
         onUse: (tokens, costUsd) => Object.assign(use, { tokens: Math.round(tokens), costUsd }),
       });
     } catch (err) {
@@ -211,6 +274,7 @@ async function work(setup: RunnerSetup, workspace: Workspace, request: RunReques
       continue;
     } finally {
       run.stopAgent = undefined;
+      if (steps.length > 0) handover = { agent: agent.name, steps: steps.slice(-10) };
     }
     const { stopped, resetsAt, ...result } = done;
     if (!stopped) return result;
@@ -220,7 +284,21 @@ async function work(setup: RunnerSetup, workspace: Workspace, request: RunReques
     await workspace.save(`${request.title} (part of the work)`);
   }
   // A limit ends without the user, so waiting is better than a failure.
-  return waits ? { waits: true } : { error: problems.join(" ") };
+  return waits || problems.length === 0 ? { waits: true } : { error: problems.join(" ") };
+}
+
+/** Lets an agent read the code and write a plan. It works in its own copy, and nothing of that copy stays. */
+async function doPlan(setup: RunnerSetup, repo: OfferedRepository, request: RunRequest, run: ActiveRun): Promise<RunResult> {
+  const deadline = Date.now() + request.timeLimitSec * 1000;
+  const workspace = new Workspace(repo, `${request.jobId}-plan`);
+  run.activity = "Prepares a copy of the repository";
+  await workspace.open(request.startFrom);
+  try {
+    const done = await work(setup, workspace, request, run, () => Math.max(1000, deadline - Date.now()));
+    return { ...done, choices: [], stoppedBefore: "", plan: readPlan(workspace.folder) };
+  } finally {
+    await workspace.discard().catch((err: Error) => say(`Could not remove the copy: ${err.message}`));
+  }
 }
 
 /** Does one attempt: prepares the copy, lets an agent work, saves its changes, and runs the tests. */
@@ -234,6 +312,8 @@ async function doRun(setup: RunnerSetup, repo: OfferedRepository, request: RunRe
   run.activity = "Prepares a copy of the repository";
   const isNew = await workspace.open(request.startFrom);
   try {
+    const merge = request.merge ?? [];
+    const conflicts = merge.length > 0 ? await workspace.merge(merge, request.mode !== "merge") : [];
     if (isNew && repo.setup) {
       run.activity = `Runs ${repo.setup}`;
       const prepared = await shell(repo.setup, workspace.folder, timeLeft(), signal);
@@ -241,10 +321,16 @@ async function doRun(setup: RunnerSetup, repo: OfferedRepository, request: RunRe
       if (prepared.code !== 0) return { error: `The setup command "${repo.setup}" failed. ${prepared.output.trim().slice(-800)}` };
     }
 
-    const done = await work(setup, workspace, request, run, timeLeft);
+    // When the parts fit together, the tests can run without an agent.
+    const fits = request.mode === "merge" && !request.feedback && conflicts.length === 0;
+    const done = fits
+      ? { summary: `Combined ${merge.length} ${merge.length === 1 ? "part" : "parts"} without a conflict.` }
+      : await work(setup, workspace, request, run, timeLeft, conflicts);
     // Save before the tests, so that files from the tests do not go into the commit.
     await workspace.save(request.title);
     const result: RunResult = { ...done, ...(await workspace.changes()) };
+    const left = merge.length > 0 && !done.error && !done.timedOut && !done.waits ? await workspace.conflicts() : [];
+    if (left.length > 0) return { ...result, error: `The agent did not repair the conflicts in ${left.slice(0, 10).join(", ")}.` };
     if (done.error || done.timedOut || done.waits || !repo.test || !result.changes?.files.length) return result;
 
     run.step = "check";
@@ -337,7 +423,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
   }
   console.log("");
   if (!agents.length) throw new Error("No installed agent can run with the required sandbox");
-  const setup: RunnerSetup = { agents, paused: new Map(), checkOnWorker: values["check-on-worker"] };
+  const setup: RunnerSetup = { agents, paused: new Map(), off: new Set(), checkOnWorker: values["check-on-worker"] };
 
   for (const r of repositories.values()) {
     console.log(`  ${r.name}\n    Folder  ${r.root}\n    Setup   ${r.setup || "none"}\n    Tests   ${r.test || "none. Nightshift cannot check changes here."}`);
@@ -360,7 +446,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
     run.done = (async () => {
       await Promise.all(earlier);
       say(`Starts  ${request.title}`);
-      const result = await doRun(setup, repo, request, run).catch((err: Error): RunResult => ({ error: err.message }));
+      const result = await (request.mode === "plan" ? doPlan : doRun)(setup, repo, request, run).catch((err: Error): RunResult => ({ error: err.message }));
       if (result.error) result.error = hideHome(result.error);
       result.usage = run.usage;
       if (run.stop.signal.aborted) {
@@ -401,6 +487,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
         runnerId,
         agents: agents.map((a) => a.agent.name),
         repositories: [...repositories.keys()],
+        can: ["goals"],
         onGitHub: [...repositories.values()].flatMap((r) => (r.github ? [r.name] : [])),
         runs: [...active].map(([id, { step, activity, usage }]) => {
           const { agent, tokens = 0 } = usage.at(-1) ?? {};
@@ -411,6 +498,7 @@ export async function startRunner(args: string[], send: Send): Promise<void> {
       connected = true;
       for (const id of orders.stop) active.get(id)?.stop.abort();
       setup.paused = new Map(orders.paused.map((p) => [p.agent, p.why]));
+      setup.off = new Set(orders.off);
       for (const run of active.values()) if (run.stopAgent && setup.paused.has(run.usage.at(-1)!.agent)) run.stopAgent.abort();
       if (orders.start.length > 0) startedAny = true;
       orders.start.forEach(start);

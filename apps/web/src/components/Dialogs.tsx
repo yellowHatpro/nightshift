@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState, type FormEvent } from "react";
 import {
   api,
+  type AgentState,
   clearSavedPassword,
   hasSavedPassword,
   type ApplyTriageResult,
@@ -9,9 +10,27 @@ import {
   type Priority,
   type TriageSession,
 } from "../api";
+import type { ProjectItem } from "./ProjectSwitcher";
 import { RunnerSetup } from "./RunnerSetup";
 import { Logo } from "../logos";
+import { AgentOptions, Segmented } from "./Controls";
 import { Modal, minutes, useAction } from "../ui";
+
+const EVERYTHING = "all_clear";
+
+/** The number of tasks that the answers add. This uses the same rules as the server. */
+function tasksFor(session: TriageSession, answers: Record<string, string[]>): number {
+  const focus = new Set(answers.focus ?? []);
+  const includeUnclear = answers.ambiguous?.[0] === "queue_careful";
+  return session.candidates.filter((c) => {
+    if (c.isStale) return false;
+    if (c.eligibility.clarity === "ambiguous" && !includeUnclear) return false;
+    if (focus.has(EVERYTHING)) return c.eligibility.eligible || includeUnclear;
+    return focus.has(`cat:${c.category}`) || c.labels.some((l) => focus.has(`label:${l.toLowerCase()}`));
+  }).length;
+}
+
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** First-class project onboarding & interactive GitHub issue triage (MCQs). */
 export function ProjectSetup(props: {
@@ -30,10 +49,8 @@ export function ProjectSetup(props: {
   const match = (slug: string) => repositories.find((name) => name === slug.trim().split("/")[1]) ?? "";
   const [repoInput, setRepoInput] = useState(initialRepo ?? "");
   const [repoLink, setRepoLink] = useState(initialRepo ? initialLink ?? "" : "");
-  const [useLlm, setUseLlm] = useState(false);
   const [triageSession, setTriageSession] = useState<TriageSession>();
   const [triageAnswers, setTriageAnswers] = useState<Record<string, string[]>>({});
-  const [autoApplyLabel, setAutoApplyLabel] = useState(false);
   const [triageSummary, setTriageSummary] = useState<ApplyTriageResult>();
 
   useEffect(() => {
@@ -42,7 +59,7 @@ export function ProjectSetup(props: {
     api.githubRepos().then(({ repos }) => {
       if (!active) return;
       setRepos(repos);
-      setPickerStatus(repos.length ? "" : "No repositories found. Enter owner/name below.");
+      setPickerStatus(repos.length ? `${repos.length} repositories. The most recently updated come first.` : "No repositories found. Enter owner/name below.");
     }, () => {
       if (active) setPickerStatus("Could not list repositories. Enter owner/name below.");
     });
@@ -54,12 +71,11 @@ export function ProjectSetup(props: {
     if (!/^[\w.-]+\/[\w.-]+$/.test(clean)) return;
     void discover.run(async () => {
       setTriageSummary(undefined);
-      const { session } = await api.startGitHubTriage(clean, linked || null, useLlm);
+      const { session } = await api.startGitHubTriage(clean, linked || null);
       const defaults: Record<string, string[]> = {};
       for (const q of session.questions) defaults[q.id] = q.defaultOptionIds;
       setTriageAnswers(defaults);
-      setAutoApplyLabel(session.autoApplyTriageLabels);
-      setRepoLink(session.repositoryName ?? "");
+      setRepoLink(session.repositoryName ?? match(session.slug));
       setTriageSession(session);
       onWorkspacesChanged?.(session.slug);
     });
@@ -81,7 +97,12 @@ export function ProjectSetup(props: {
       if (kind === "single") return { ...prev, [qId]: [optId] };
       const cur = new Set(prev[qId] ?? []);
       if (cur.has(optId)) cur.delete(optId);
-      else cur.add(optId);
+      else {
+        // "All" and the single types exclude each other.
+        if (optId === EVERYTHING) cur.clear();
+        else cur.delete(EVERYTHING);
+        cur.add(optId);
+      }
       return { ...prev, [qId]: [...cur] };
     });
   };
@@ -94,89 +115,100 @@ export function ProjectSetup(props: {
         triageSession.id,
         triageAnswers,
         repoLink || null,
-        autoApplyLabel,
+        triageAnswers.triaged_label?.[0] === "auto_label",
       );
       setTriageSummary(res);
       onWorkspacesChanged?.(res.workspace.slug);
     });
   };
 
+  const queued = triageSession ? tasksFor(triageSession, triageAnswers) : 0;
+  const staleAnswer = triageAnswers.stale?.[0] ?? "skip";
+  const proposals = triageSession && staleAnswer !== "skip" ? triageSession.candidates.filter((c) => c.isStale).length : 0;
+  const labelsDone = triageSummary?.autoAppliedLabels.filter((l) => l.ok).length ?? 0;
+  const labelsFailed = (triageSummary?.autoAppliedLabels.length ?? 0) - labelsDone;
+
   return (
     <Modal
-      title={triageSession ? `Triage ${triageSession.slug}` : "Attach repository"}
+      title={triageSession ? "Choose work for tonight" : "Attach repository"}
       className="modal-wide"
       onClose={onClose}
     >
       {triageSession ? (
-        <form onSubmit={submitTriage}>
-          <p className="muted">
-            {triageSession.candidates.length} untriaged open issue{triageSession.candidates.length === 1 ? "" : "s"}
-            {triageSession.alreadyTriagedCount > 0 ? ` · ${triageSession.alreadyTriagedCount} already triaged/queued` : ""}
-            {triageSession.cachedCount > 0 ? ` · ${triageSession.cachedCount} cached` : ""}
-            {triageSession.llmUsed ? ` · LLM enriched ($${triageSession.llmCostUsd.toFixed(4)})` : " · Deterministic local analysis"}
+        <form onSubmit={submitTriage} className="triage">
+          <p className="triage-from">
+            <Logo name="github" size={14} /> {triageSession.slug}
+            <span>{count(triageSession.candidates.length, "open issue")}</span>
           </p>
 
-          {triageSession.candidates.length === 0 ? (
-            <p>Every open issue in {triageSession.slug} is already triaged or on the board.</p>
+          {triageSummary ? (
+            <div role="status" className="triage-result">
+              <p>
+                <b>{count(triageSummary.queuedJobs.length, "task")}</b> added to Tonight.
+              </p>
+              {triageSummary.stagedActions.length > 0 && (
+                <p>{count(triageSummary.stagedActions.length, "change")} on GitHub wait{triageSummary.stagedActions.length === 1 ? "s" : ""} for your approval.</p>
+              )}
+              {labelsDone > 0 && <p>{count(labelsDone, "label")} added on GitHub.</p>}
+              {labelsFailed > 0 && <p className="error">GitHub did not accept {count(labelsFailed, "label")}.</p>}
+            </div>
+          ) : triageSession.candidates.length === 0 ? (
+            <p>All open issues are already on the board.</p>
           ) : (
             <>
-              {repositories.length > 0 && (
-                <label>
-                  Local folder for code changes
-                  <select value={repoLink} onChange={(e) => setRepoLink(e.target.value)}>
-                    <option value="">No local code changes</option>
-                    {repositories.map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              {triageSession.questions.map((q) =>
+                q.kind === "multi" ? (
+                  <div key={q.id} className="choice" role="group" aria-label={q.prompt}>
+                    <span className="choice-title">{q.prompt}</span>
+                    <div className="pick-list">
+                      {q.options.map((opt) => (
+                        <label key={opt.id}>
+                          <input
+                            type="checkbox"
+                            checked={triageAnswers[q.id]?.includes(opt.id) ?? false}
+                            onChange={() => toggleOption(q.id, opt.id, q.kind)}
+                          />
+                          <span>{opt.label}</span>
+                          <output>{tasksFor(triageSession, { ...triageAnswers, [q.id]: [opt.id] })}</output>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <Segmented
+                    key={q.id}
+                    label={q.prompt}
+                    options={q.options}
+                    value={triageAnswers[q.id]?.[0]}
+                    onChange={(id) => toggleOption(q.id, id, q.kind)}
+                  />
+                ),
               )}
 
-              {!repoLink && !triageSummary && (
-                <details className="runner-help">
-                  <summary>Want agents to change code? Connect your computer</summary>
-                  <RunnerSetup slug={triageSession.slug} />
-                  <p role="status">{repositories.length ? "Select the connected folder above before adding tasks." : "Waiting for a connected folder…"}</p>
-                </details>
-              )}
-
-              {triageSession.questions.map((q) => {
-                const chosen = new Set(triageAnswers[q.id] ?? []);
-                return (
-                  <fieldset key={q.id} className="triage-q">
-                    <legend>{q.prompt}</legend>
-                    {q.rationale && <small className="muted">{q.rationale}</small>}
-                    {q.options.map((opt) => (
-                      <label key={opt.id} className="check-row">
-                        <input
-                          type={q.kind === "multi" ? "checkbox" : "radio"}
-                          name={`triage-${q.id}`}
-                          checked={chosen.has(opt.id)}
-                          onChange={() => toggleOption(q.id, opt.id, q.kind)}
-                        />
-                        <span>
-                          <b>{opt.label}</b>
-                          {opt.description && <small> — {opt.description}</small>}
-                        </span>
-                      </label>
-                    ))}
-                  </fieldset>
-                );
-              })}
-
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  checked={autoApplyLabel}
-                  onChange={(e) => setAutoApplyLabel(e.target.checked)}
-                />
-                <span>
-                  Allow auto-applying ONLY the reversible <code>{triageSession.triagedLabel}</code> label on this workspace{" "}
-                  <small>(disabled by default; never authorizes comments, closures, edits, or issue creation)</small>
-                </span>
-              </label>
+              <div className="choice">
+                {repositories.length > 0 && (
+                  <label className="choice-line">
+                    <span className="choice-title">Folder on your computer</span>
+                    <select value={repoLink} onChange={(e) => setRepoLink(e.target.value)}>
+                      <option value="">No folder</option>
+                      {repositories.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {!repoLink && (
+                  <>
+                    <small>Agents cannot change code without a folder.</small>
+                    <details className="runner-help">
+                      <summary>Connect a folder</summary>
+                      <RunnerSetup slug={triageSession.slug} />
+                    </details>
+                  </>
+                )}
+              </div>
             </>
           )}
 
@@ -185,23 +217,29 @@ export function ProjectSetup(props: {
               {apply.error}
             </p>
           )}
-          {triageSummary && (
-            <p className="good" role="status">
-              Queued {triageSummary.queuedJobs.length} task{triageSummary.queuedJobs.length === 1 ? "" : "s"}, staged{" "}
-              {triageSummary.stagedActions.length} approval{triageSummary.stagedActions.length === 1 ? "" : "s"}
-              {triageSummary.autoAppliedLabels.length > 0 ? `, applied ${triageSummary.autoAppliedLabels.length} triage label(s)` : ""}
-              {triageSummary.deferredCount > 0 ? `, deferred ${triageSummary.deferredCount}` : ""}.
-            </p>
-          )}
-          <div className="buttons">
-            {triageSession.candidates.length > 0 && !triageSummary && (
-              <button type="submit" className="button button-primary" disabled={apply.busy}>
-                {apply.busy ? "Applying triage…" : "Add selected work to Tonight"}
+          <div className="buttons triage-foot">
+            {triageSummary ? (
+              <button type="button" className="button button-primary" onClick={onClose}>
+                Go to board
               </button>
+            ) : (
+              <>
+                <button type="button" className="button" onClick={() => setTriageSession(undefined)}>
+                  Back
+                </button>
+                {triageSession.candidates.length > 0 && (
+                  <button type="submit" className="button button-primary" disabled={apply.busy || queued + proposals === 0}>
+                    {apply.busy
+                      ? "Adding…"
+                      : queued > 0
+                        ? `Add ${count(queued, "task")} to Tonight`
+                        : proposals > 0
+                          ? `Prepare ${count(proposals, "change")}`
+                          : "Select some work"}
+                  </button>
+                )}
+              </>
             )}
-            <button type="button" className="button" onClick={() => (triageSummary ? onClose() : setTriageSession(undefined))}>
-              {triageSummary ? "Go to board" : "Back"}
-            </button>
           </div>
         </form>
       ) : (
@@ -250,13 +288,9 @@ export function ProjectSetup(props: {
                       </option>
                     ))}
                   </select>
-                  <small>Your local runner runs OpenCode/Codex/Claude in an isolated branch copy of this folder.</small>
+                  <small>Your agents work in a separate copy of this folder. Your own files do not change.</small>
                 </label>
               )}
-              <label className="check-row">
-                <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} />
-                <small>Optional LLM enrichment during triage (consumes shift budget when OpenRouter is connected; deterministic local analysis runs either way)</small>
-              </label>
               {discover.error && (
                 <p className="error" role="alert">
                   {discover.error}
@@ -278,8 +312,16 @@ export function ProjectSetup(props: {
 }
 
 /** Manual single-task creation modal (opened from the sidebar's Create task button or shortcut N). */
-export function AddTask(props: { repositories: string[]; defaultRepository?: string; onClose: () => void }) {
-  const { repositories, defaultRepository, onClose } = props;
+export function AddTask(props: { projects: ProjectItem[]; agents: AgentState[]; defaultRepository?: string; onClose: () => void }) {
+  const { projects, agents, defaultRepository, onClose } = props;
+  // The name of the folder. A project that is not connected uses the name of its GitHub repository.
+  const folder = (p: ProjectItem) => p.repositoryName ?? p.label;
+  const connected = projects.filter((p) => p.runnerConnected);
+  const others = projects.filter((p) => !p.runnerConnected && !connected.some((c) => folder(c) === folder(p)));
+  const [repository, setRepository] = useState(defaultRepository ?? (connected.length === 1 ? folder(connected[0]!) : ""));
+  const waits = others.find((p) => folder(p) === repository);
+  const [large, setLarge] = useState(false);
+  const goal = large && Boolean(repository);
   const task = useAction();
 
   const addTask = async (e: FormEvent<HTMLFormElement>) => {
@@ -291,7 +333,9 @@ export function AddTask(props: { repositories: string[]; defaultRepository?: str
         objective: String(form.get("objective")),
         priority: form.get("priority") as Priority,
         timeLimitSec: Number(form.get("limit")),
-        repository: String(form.get("repository") ?? "") || undefined,
+        repository: repository || undefined,
+        goal: goal || undefined,
+        preferredAgent: (repository && String(form.get("agent") ?? "")) || undefined,
       }),
     );
     if (ok) onClose();
@@ -305,20 +349,61 @@ export function AddTask(props: { repositories: string[]; defaultRepository?: str
           <input name="title" required minLength={2} maxLength={140} autoFocus />
         </label>
         <label>
-          What must be done?
+          {goal ? "What is the goal?" : "What must be done?"}
           <textarea name="objective" required minLength={5} maxLength={8000} rows={5} />
           <small>Write how you know that the task is complete. No one can answer questions at night.</small>
         </label>
-        {repositories.length > 0 && (
+        {projects.length > 0 && (
           <label>
-            Repository
-            <select name="repository" defaultValue={defaultRepository ?? (repositories.length === 1 ? repositories[0] : "")}>
+            Project
+            <select name="repository" value={repository} onChange={(e) => setRepository(e.target.value)}>
               <option value="">None</option>
-              {repositories.map((name) => (
-                <option key={name}>{name}</option>
-              ))}
+              {connected.length > 0 && (
+                <optgroup label="Connected to your computer">
+                  {connected.map((p) => (
+                    <option key={p.key} value={folder(p)}>{p.label}</option>
+                  ))}
+                </optgroup>
+              )}
+              {others.length > 0 && (
+                <optgroup label="Not connected yet">
+                  {others.map((p) => (
+                    <option key={p.key} value={folder(p)}>{p.label}</option>
+                  ))}
+                </optgroup>
+              )}
             </select>
-            <small>The agent on your computer changes a copy of it. The result is a tested branch.</small>
+            <small>
+              {waits
+                ? `${waits.label} is not connected to your computer. You can add the task now. It waits until you connect the folder.`
+                : "The agent on your computer changes a copy of it. The result is a tested branch."}
+            </small>
+          </label>
+        )}
+        {waits && (
+          <details className="runner-help">
+            <summary>How to connect {waits.label}</summary>
+            <RunnerSetup slug={waits.slug} />
+          </details>
+        )}
+        {repository && (
+          <Segmented
+            label="Size"
+            options={[
+              { id: "small", label: "One task", description: "One agent does it." },
+              { id: "large", label: "Large goal", description: "An agent makes a plan. You approve it." },
+            ]}
+            value={large ? "large" : "small"}
+            onChange={(id) => setLarge(id === "large")}
+          />
+        )}
+        {repository && agents.length > 1 && (
+          <label>
+            {goal ? "Agent for the plan" : "Agent"}
+            <select name="agent" defaultValue="">
+              <AgentOptions agents={agents} />
+            </select>
+            <small>At its limit, another agent continues the task.</small>
           </label>
         )}
         <div className="row">
@@ -331,7 +416,7 @@ export function AddTask(props: { repositories: string[]; defaultRepository?: str
             </select>
           </label>
           <label>
-            Time limit
+            {goal ? "Time limit for each part" : "Time limit"}
             <select name="limit" defaultValue="1800">
               {[15, 30, 60, 120, 240].map((m) => (
                 <option key={m} value={m * 60}>
@@ -347,7 +432,7 @@ export function AddTask(props: { repositories: string[]; defaultRepository?: str
           </p>
         )}
         <button type="submit" className="button button-primary" disabled={task.busy}>
-          Add to tonight
+          {goal ? "Make the plan" : "Add to tonight"}
         </button>
       </form>
     </Modal>

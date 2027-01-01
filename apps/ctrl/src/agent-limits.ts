@@ -17,6 +17,8 @@ export type Allowance = AgentAllowance;
 export interface AgentState {
   name: string;
   connected: boolean;
+  /** False when the user turned the agent off. */
+  enabled: boolean;
   /** Set when the agent must not work now. */
   paused?: { why: "limit" | "allowance" | "cutoff"; until: string };
   /** The last run failed because the agent has no login or no credit. */
@@ -100,11 +102,21 @@ export class AgentLimits {
     return until > 0 ? { why: "allowance", until: new Date(until).toISOString() } : undefined;
   }
 
+  isOn(agent: string): boolean {
+    return this.db.getAgent(agent).enabled;
+  }
+
+  /** Puts agents in the order of the user. An agent without a place comes last. */
+  inOrder(agents: string[]): string[] {
+    const place = new Map(agents.map((a) => [a, this.db.getAgent(a).place ?? Number.MAX_SAFE_INTEGER]));
+    return [...agents].sort((a, b) => place.get(a)! - place.get(b)!);
+  }
+
   list(connected: string[], inProgress: (agent: string) => number, now = Date.now()): AgentState[] {
-    const known = [...new Set([...connected, ...this.db.listAgentNames()])];
+    const known = this.inOrder([...new Set([...connected, ...this.db.listAgentNames()])]);
     const globalPolicy = this.db.getReservePolicy();
     return known.map((name) => {
-      const { needsAccess, allowance } = this.db.getAgent(name);
+      const { needsAccess, allowance, enabled } = this.db.getAgent(name);
       const reservePct = allowance.daytimeReservePct ?? globalPolicy.daytimeReservePct;
       const headroomPct = allowance.gracefulHeadroomPct ?? globalPolicy.gracefulHeadroomPct;
       const morningCutoff = allowance.morningCutoff ?? globalPolicy.morningCutoff;
@@ -118,6 +130,7 @@ export class AgentLimits {
       return {
         name,
         connected: connected.includes(name),
+        enabled,
         paused: this.paused(name, active + reservedEstimatedTokens, now),
         needsAccess,
         allowance,

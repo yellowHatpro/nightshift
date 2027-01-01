@@ -64,7 +64,7 @@ The diagram shows the two Sprites. A third zone, the **Local Runner** on the use
 | `apps/worker/` | `@nightshift/worker` — Untrusted execution & checkpoint HTTP daemon | **Zero external npm dependencies** (Node 22+ stdlib only) |
 | `apps/ctrl/` | `@nightshift/ctrl` — Control plane API, SQLite WAL+FTS5 DB, Planner, Scheduler, Multi-Runtime Executor, Verifier, Policy/Briefing, Connectors | Uses built-in `node:sqlite` (zero native C++ addons) |
 | `apps/mcp/` | `@nightshift/mcp` — Stdio JSON-RPC 2.0 MCP server for Claude Code, Codex, and Antigravity | **Zero external npm dependencies** |
-| `apps/cli/` | `@nightshift/cli` — `nightshift` terminal CLI (`runner`, `run`, `start`, `board`, `briefing`, `status`, `approve`, `reject`, `drill`, `setup-mcp`) | **Zero external npm dependencies**. `runner.ts` is the Local Runner, `workspace.ts` makes the copy, and `agents/` has one adapter for each agent |
+| `apps/cli/` | `@nightshift/cli` — `nightshift` terminal CLI (`runner`, `run`, `start`, `board`, `briefing`, `status`, `approve`, `reject`, `drill`, `setup-mcp`) | **Zero external npm dependencies**. `runner.ts` is the Local Runner, `workspace.ts` makes the copy, and `agents/` has one adapter for each agent. People install it with `curl -fsSL <address>/install \| sh` (`apps/ctrl/src/install-script.ts`), which gets `/nightshift.tgz` (`scripts/pack-cli.mjs`) |
 | `apps/web/` | `@nightshift/web` — React + Vite board: sidebar, six-column board with drag and drop (every card can go to every column, see `moveJob` in `apps/ctrl/src/scheduler.ts`), list and timeline views, files, memory, a task detail view, and an add-task dialog | Built to `apps/web/dist` and served by `apps/ctrl` |
 | `capabilities/` | Declarative JSON Capability Packs (`software-engineer`, `web-researcher`, `technical-analyst`, `content-writer`) | New domains live here, not in hardcoded orchestrator branches |
 | `skills/nightshift/` | Portable `SKILL.md` for natural-language delegation from Claude Code / Codex / AGY | Mirrors MCP tool semantics |
@@ -108,7 +108,7 @@ The diagram shows the two Sprites. A third zone, the **Local Runner** on the use
 
 ```bash
 npm install                 # Install workspace dependencies
-npm run build               # Build all 6 workspaces (core, worker, ctrl, cli, mcp, web)
+npm run build               # Build all 6 workspaces (core, worker, ctrl, cli, mcp, web), then pack the CLI and MCP server as apps/web/dist/nightshift.tgz
 npm test                    # Run all unit + E2E + MCP/CLI tests
 bash scripts/dev-local.sh   # Run Worker (:8081) + Control Plane & Web UI (:8080) locally
 ```
@@ -127,7 +127,7 @@ bash scripts/dev-local.sh   # Run Worker (:8081) + Control Plane & Web UI (:8080
 
 ## 6. Target Architecture
 
-> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, the adapters for Claude Code, Codex, OpenCode, and Pi, reported usage, allowances, handoff between agents, draft PRs from a tested branch, an optional second test run on the worker Sprite, **Milestone 1** (separate verification vs. human `acceptance`, persistent `revision` counter, `job_feedback` history, `POST /api/jobs/:id/review`, `nightshift_review_job` MCP tool), **Milestone 2** (interactive GitHub issue triage MCQs, deterministic local analyzer + fingerprint cache + optional budget-gated LLM enrichment, per-workspace `autoApplyTriageLabels` opt-in for `nightshift-triaged`, `POST /api/triage/github` & `/apply`, `nightshift_triage_github` / `nightshift_apply_triage` MCP tools), and **Milestone 3** (deterministic `ResourceGovernor`, default 20% daytime reserve + 5% checkpoint headroom, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and phase-level reported vs. estimated accounting), and **Milestone 4** (centralized cross-agent scoped memory with `task`/`workspace`/`user` scopes, automatic Local Runner memory injection & handoff persistence, Memory Hub inspect/add/promote/edit/delete UI & `nightshift_save_memory` MCP tool, and live shift progress bar). Not built: local repo health discovery & ETag issue sync (M5), the Antigravity adapter, and time extensions.
+> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, the adapters for Claude Code, Codex, OpenCode, and Pi, reported usage, allowances, handoff between agents, large goals with an approved plan and ordered parts, draft PRs from a tested branch, an optional second test run on the worker Sprite, **Milestone 1** (separate verification vs. human `acceptance`, persistent `revision` counter, `job_feedback` history, `POST /api/jobs/:id/review`, `nightshift_review_job` MCP tool), **Milestone 2** (interactive GitHub issue triage MCQs, deterministic local analyzer + fingerprint cache + optional budget-gated LLM enrichment, per-workspace `autoApplyTriageLabels` opt-in for `nightshift-triaged`, `POST /api/triage/github` & `/apply`, `nightshift_triage_github` / `nightshift_apply_triage` MCP tools), and **Milestone 3** (deterministic `ResourceGovernor`, default 20% daytime reserve + 5% checkpoint headroom, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and phase-level reported vs. estimated accounting), and **Milestone 4** (centralized cross-agent scoped memory with `task`/`workspace`/`user` scopes, automatic Local Runner memory injection & handoff persistence, Memory Hub inspect/add/promote/edit/delete UI & `nightshift_save_memory` MCP tool, and live shift progress bar). Not built: local repo health discovery & ETag issue sync (M5), the Antigravity adapter, and time extensions.
 
 ### 6.1 Three zones
 
@@ -174,7 +174,7 @@ Rules for an adapter:
 
 ### 6.3 Quota and allowance
 
-**Built:** The user can set the most tokens that each agent uses in 5 hours and in 7 days (`apps/ctrl/src/agent-limits.ts`). These windows move with the time, so they are not the exact windows of a plan. At a limit or an allowance, the runner saves the work and the next `--agent` continues. When all agents are at a limit, the task goes back to **Tonight** and starts again without the user. The rest of this section is the target.
+**Built:** The user can set the most tokens that each agent uses in 5 hours and in 7 days (`apps/ctrl/src/agent-limits.ts`). These windows move with the time, so they are not the exact windows of a plan. The broker (`apps/ctrl/src/runner-broker.ts`) selects the agent for each run: first the agent that the user selected for the task, then the agent with the fewest active tasks, then the order of the user. An agent that is off gets no new work. At a limit or an allowance, the runner saves the work and the next agent continues, with the last steps of the first agent in its prompt. When all agents are at a limit, the task goes back to **Tonight** and starts again without the user. The rest of this section is the target.
 
 At setup, Nightshift detects the installed agents, then asks the user for each agent's:
 - plan limits and reset times, where the agent does not report them
@@ -218,7 +218,18 @@ No task may block the others (no starvation):
 - At its limit, a task gets one extension only if it shows progress and no other task needs the place. If not, save it and move it to **Needs more time**.
 - Continue tasks from **Needs more time** only with quota that no waiting task can use.
 
-### 6.7 Life of a task
+### 6.7 Life of a goal
+
+A goal is one large task that Nightshift divides into parts. It is a job with `goal`. Each part is a normal job with `goalId` and `after`.
+
+1. **Plan:** A local agent reads the code in a separate copy and writes `.nightshift-plan.json` (1 to 8 parts). The runner removes the copy and its branch, so a plan never changes code. The plan is untrusted text: `readGoalPlan` checks its form, its size, and its order. A bad plan gets one more attempt.
+2. **Approve:** The goal waits in **Needs you**. The user approves all parts or some of them, or asks for a different plan. No part runs before this.
+3. **Parts:** A part starts only when the parts in `after` are complete. It starts from their branches. When the user removes a part, the parts before it take its place. When a part stops, the parts after it wait, and their cards say why.
+4. **Combine:** The goal runs last. The runner merges the branches of all parts and runs the tests. An agent works only when there is a conflict or a failed test. A conflict that stays is never **Done**.
+
+The user reviews the goal and opens one pull request for it. Parts have no pull request of their own. The runner says in each poll which features it knows (`can`), so an old runner never gets a goal.
+
+### 6.8 Life of a task
 
 1. **Assign:** Select an agent by skill, remaining allowance, and reset time.
 2. **Work:** The agent gets only the context for its task and works in an isolated copy of the repository.
@@ -254,6 +265,7 @@ No task may block the others (no starvation):
 | D17 | Interactive GitHub issue triage stages `nightshift-triaged` label writes for 1-click approval by default; an optional per-workspace toggle (`autoApplyTriageLabels`, off by default) permits auto-applying ONLY that reversible label and never authorizes comments, closures, edits, or issue creation | Built (Milestone 2) |
 | D18 | Triage analysis runs deterministically locally first (with content-fingerprint caching and $0 cost), with optional LLM enrichment gated by the shift resource budget | Built (Milestone 2) |
 | D19 | Deterministic `ResourceGovernor` enforces a configurable 20% daytime reserve + 5% checkpoint/reporting headroom by default, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and explicit `reported` vs `estimated` accounting without assuming outside-Nightshift visibility | Built (Milestone 3) |
+| D20 | For a large goal, one agent plans, the user approves the plan before the night, and other agents do the parts. Agents do not talk to each other; Git branches and the board carry the work. One goal gives one tested branch | Built |
 
 The CLI and MCP share a local Nightshift login. The runner detects installed adapters when no agent is specified and resolves setup and test commands separately for each trusted repository.
 
@@ -281,6 +293,7 @@ Remove an item when its fix and regression test land.
 
 **Function**
 - The tests of a repository task run on the user's computer, outside the sandbox of the agent. The second run on the worker is for tests that need no installation, because the worker has no internet access.
+- Goals are tested with stand-in agents only. All parts of a goal must run on one computer, because their branches are local.
 - The limit messages of the agents are read from their text. They are tested with stand-ins, not with a real limit. Without a known time, an agent waits one hour.
 - Codex reports tokens only at the end of a run, so it can pass its allowance during one run.
 - A full run with a real model is confirmed for OpenCode only, without the sandbox. Claude Code, Codex, and Pi are not confirmed yet.
