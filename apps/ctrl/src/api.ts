@@ -219,7 +219,7 @@ export function createApiApp(deps: ApiDeps): Hono {
 
   /** The words of an agent can contain code, so a viewer without the password does not get them. */
   const eventsFor = (c: Context, events: JobEvent[]): JobEvent[] =>
-    isUser(c) ? events : events.filter((e) => e.type !== "agent.says" && e.type !== "user.message");
+    isUser(c) ? events : events.filter((e) => !["agent.says", "user.message", "plan.requested", "job.accepted"].includes(e.type));
 
   app.onError((err, c) => {
     if (err instanceof SyntaxError) return c.json({ error: "The request is not valid JSON" }, 400);
@@ -689,7 +689,7 @@ export function createApiApp(deps: ApiDeps): Hono {
       artifacts: db.listArtifactsForJob(id),
       stagedActions: db.listStagedActions(id),
       verifications: db.listVerificationsForJob(id),
-      feedback: db.listJobFeedback(id),
+      feedback: isUser(c) ? db.listJobFeedback(id) : [],
       events: eventsFor(c, db.listEventsForJob(id, 300)),
       live: broker.liveOf(id),
     });
@@ -810,7 +810,8 @@ export function createApiApp(deps: ApiDeps): Hono {
     const rawScope = c.req.query("scope");
     const scope = rawScope && MemoryScopeSchema.safeParse(rawScope).success ? (rawScope as "task" | "workspace" | "user") : undefined;
     const memories = q ? db.searchMemories(q, 30, { workspace, scope }) : db.listMemories(60, { workspace, scope });
-    return c.json({ memories });
+    // The notes and the feedback of the user are private too.
+    return c.json({ memories: isUser(c) ? memories : memories.filter((m) => m.sourceAgent !== "You") });
   });
 
   app.post("/api/memories", async (c) => {

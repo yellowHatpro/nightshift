@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import { jobBranch, readGoalPlan, type CriticReview, type ExecutionPlan, type Job, type RunRequest, type RunResult, type TaskNode } from "@nightshift/core";
 import { makeChoice } from "./agent-loop.js";
-import { reviewOf } from "./board.js";
 import type { ConnectorGateway } from "./connectors/index.js";
 import type { NightshiftDB } from "./db.js";
 import { startPoint, waitsForParts } from "./goals.js";
@@ -85,6 +84,11 @@ export class RepositoryJobs {
     this.broker.onReady(handler);
   }
 
+  /** True when a run from before a restart of Nightshift can still end. */
+  finishesEarlierRun(jobId: string): boolean {
+    return this.broker.finishesEarlierRun(jobId);
+  }
+
   stop(jobId: string): void {
     this.broker.stop(jobId);
   }
@@ -95,9 +99,9 @@ export class RepositoryJobs {
     const [change, check] = this.db.listTasksForJob(jobId) as [TaskNode, TaskNode];
     this.db.updateJob(jobId, { status: "RUNNING", startedAt: job.startedAt ?? new Date().toISOString() });
     const deadline = Date.now() + job.constraints.maxDurationSec * 1000;
-    const open = reviewOf(this.db, jobId);
-    // The user continued a task with an open problem from the last review.
-    let feedback = open?.verdict === "REVISE" && job.status !== "COMPLETED" ? reviewFeedback(open.findings) : undefined;
+    // The last review found a problem, and no test ran after it. So the repair did not end, or the user continued the task.
+    const open = this.db.listVerificationsForJob(jobId).at(-1);
+    let feedback = open && open.taskId === this.findReview(jobId)?.id && open.criticReview?.verdict === "REVISE" && job.acceptance !== "ACCEPTED" ? reviewFeedback(open.criticReview.findings) : undefined;
     let maxAttempts = MAX_ATTEMPTS;
     let repairedReview = false;
     const handover = this.handoverFor(job);
@@ -111,7 +115,7 @@ export class RepositoryJobs {
       this.db.updateTask(change.id, { status: "RUNNING", attempts: attempt, startedAt: change.startedAt ?? now, ...CLEAR });
       this.db.updateTask(check.id, { status: "PENDING", ...CLEAR });
       const earlierReview = this.findReview(jobId);
-      if (earlierReview) this.db.updateTask(earlierReview.id, { status: "PENDING", ...CLEAR });
+      if (earlierReview) this.db.updateTask(earlierReview.id, { status: "PENDING", startedAt: undefined, ...CLEAR });
       this.log(jobId, change.id, "info", "task.started", mode && attempt === 1 ? `The runner combines ${merge.length} parts on branch ${jobBranch(jobId)}.` : `The agent starts attempt ${attempt} of ${maxAttempts} on branch ${jobBranch(jobId)}.`);
 
       let result: RunResult;
@@ -522,13 +526,15 @@ export class RepositoryJobs {
   async recoverResult(jobId: string, result: RunResult): Promise<void> {
     const job = this.db.getJob(jobId);
     if (!job || !["QUEUED", "PLANNING", "RUNNING", "VERIFYING"].includes(job.status)) return;
-    // The runner stopped before the end, so there is no result. The job continues from its branch.
-    if (!result.error && !result.waits && !result.timedOut && !result.plan && !result.changes) return;
     const tasks = this.db.listTasksForJob(jobId);
     const [change, check] = tasks as [TaskNode | undefined, TaskNode | undefined];
     if (!change) return;
 
     this.save(jobId, change.id, Math.max(1, change.attempts), result);
+    // The runner stopped before the end, so there is no result. The job continues from its branch.
+    if (!result.error && !result.waits && !result.timedOut && !result.plan && !result.changes) return;
+    // The card was in Working because the agent still worked.
+    this.db.updateJob(jobId, { place: undefined });
     if (job.goal && !job.goal.approved && !result.error) {
       // Without a usable plan, the job is in the queue again and makes a new one.
       try {

@@ -853,7 +853,7 @@ export class NightshiftDB {
 
   listVerificationsForJob(jobId: string): VerificationReport[] {
     const rows = this.db
-      .prepare("SELECT * FROM verifications WHERE job_id = ? ORDER BY created_at ASC")
+      .prepare("SELECT * FROM verifications WHERE job_id = ? ORDER BY created_at ASC, rowid ASC")
       .all(jobId) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
@@ -1147,6 +1147,17 @@ export class NightshiftDB {
   /** The job of a run that started before the last restart. */
   activeRunJob(id: string): string | undefined {
     return (this.db.prepare("SELECT job_id FROM active_runs WHERE id = ?").get(id) as { job_id: string } | undefined)?.job_id;
+  }
+
+  /** The runs that did not end before the last restart. */
+  listActiveRuns(): Array<{ id: string; jobId: string; runnerId: string }> {
+    return this.db
+      .prepare(
+        `SELECT r.id, r.job_id AS jobId, r.runner_id AS runnerId FROM active_runs r JOIN jobs j ON j.id = r.job_id
+         WHERE r.runner_id IS NOT NULL AND j.status IN ('QUEUED', 'PLANNING', 'RUNNING', 'VERIFYING')`,
+      )
+      .all()
+      .map((r) => ({ ...r })) as Array<{ id: string; jobId: string; runnerId: string }>;
   }
 
   takeActiveRun(id: string): string | null {

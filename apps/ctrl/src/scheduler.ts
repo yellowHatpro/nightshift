@@ -251,7 +251,7 @@ export class JobScheduler {
   pauseJob(jobId: string): Job {
     const job = this.db.getJob(jobId);
     if (!job) throw new Error("Job not found");
-    if (!job.repository || !this.isStarting(jobId)) throw new Error("No agent works on this task now");
+    if (!job.repository || !this.hasAgent(jobId)) throw new Error("No agent works on this task now");
     this.stopRun(jobId);
     this.waitAtStep(jobId);
     this.db.updateJob(jobId, {
@@ -274,7 +274,7 @@ export class JobScheduler {
     if (!job.repository) throw new Error("Only a task in a project can get a message");
     if (["COMPLETED", "CANCELLED", "AWAITING_PLAN_APPROVAL"].includes(job.status)) throw new Error("No agent will work on this task again. Ask for changes instead");
     if (job.goal?.approved) throw new Error("This step only combines the parts. Send the message to a part");
-    const works = this.isStarting(jobId);
+    const works = this.hasAgent(jobId);
     const context = [job.context, `Message from the user during the work. It is newer than the task text, so it comes first:\n${text}`].filter(Boolean).join("\n\n").slice(-16000);
     this.db.updateJob(jobId, { context });
     this.db.appendEvent({ jobId, level: "info", type: "user.message", message: text });
@@ -488,6 +488,11 @@ export class JobScheduler {
     return this.activeJobs.has(jobId) && !this.stoppedJobs.has(jobId);
   }
 
+  /** True while an agent works on the job, also in a run from before a restart. */
+  private hasAgent(jobId: string): boolean {
+    return this.isStarting(jobId) || Boolean(this.repositoryJobs?.finishesEarlierRun(jobId));
+  }
+
   /** Stops the current run. A step on the worker ends first. Work on the runner stops now, and its changes are saved. */
   private stopRun(jobId: string): void {
     if (this.activeJobs.has(jobId)) {
@@ -604,6 +609,7 @@ export class JobScheduler {
           error: `Stopped after ${MAX_RECOVERIES} interruptions.`,
           completedAt: new Date().toISOString(),
         });
+        this.repositoryJobs?.stop(job.id);
         continue;
       }
       this.db.updateJob(job.id, { status: "QUEUED" });

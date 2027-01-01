@@ -45,6 +45,7 @@ export function Report({ version, onOpen }: { version: number; onOpen: (id: stri
       </header>
       <p className="report-line">
         <strong>{count(report.tested, "task")} done{report.tested > 0 && " and tested"}</strong>
+        {report.done > 0 && <span>, {report.done} done without tests</span>}
         {report.needsYou > 0 && <span>, {report.needsYou} for you to check</span>}
       </p>
       {facts.length > 0 && <p className="muted">{facts.join(" · ")}</p>}

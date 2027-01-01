@@ -269,6 +269,7 @@ export interface NightReport {
   from?: string;
   to?: string;
   tested: number;
+  done: number;
   needsYou: number;
   running: number;
   files: number;

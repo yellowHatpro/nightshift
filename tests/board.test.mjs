@@ -7,6 +7,7 @@ import { TaskExecutor } from "../apps/ctrl/dist/agent-loop.js";
 import { createApiApp } from "../apps/ctrl/dist/api.js";
 import { buildBoard } from "../apps/ctrl/dist/board.js";
 import { NightshiftDB } from "../apps/ctrl/dist/db.js";
+import { buildReport } from "../apps/ctrl/dist/report.js";
 import { JobScheduler } from "../apps/ctrl/dist/scheduler.js";
 import { CheckpointManager } from "../apps/worker/dist/checkpoint.js";
 import { boardColumn, isEndpointAllowed, selectNextJob } from "../packages/core/dist/index.js";
@@ -180,7 +181,7 @@ test("the API needs the password on a Sprite and refuses other websites", async 
   const { db, scheduler, add } = setup();
   const make = (over) =>
     createApiApp({
-      broker: { repositories: () => [], onGitHub: () => [], agents: () => [] },
+      broker: { repositories: () => [], onGitHub: () => [], agents: () => [], liveOf: () => undefined },
       repositoryJobs: { whyWaits: () => undefined },
       config: { password: "a-long-test-password", webhookSecret: "", webDistDir: "/nope", maxParallel: 3, ...over },
       db,
@@ -216,9 +217,16 @@ test("the API needs the password on a Sprite and refuses other websites", async 
   // A viewer without the password does not get the words of the user.
   db.updateJob(job.id, { context: "A private message" });
   db.saveRules("", "- A private rule");
+  db.insertJobFeedback({ id: "fb_1", jobId: job.id, revision: 1, decision: "request_changes", comment: "Private words", addedCriteria: [], createdAt: new Date().toISOString() });
+  for (const type of ["plan.requested", "job.accepted", "user.message", "agent.says"]) db.appendEvent({ jobId: job.id, level: "info", type, message: "Private words" });
+  db.insertMemory({ id: "mem_1", namespace: "app", title: "Private words", content: "Private words", sourceJobId: job.id, tags: [], scope: "task", category: "preference", sourceAgent: "You", confidence: 1, createdAt: new Date().toISOString() });
   const read = async (path, headers) => (await call(shared, path, "GET", headers)).json();
   assert.equal((await read("/api/jobs")).jobs.find((j) => j.id === job.id).context, undefined);
   assert.equal((await read("/api/jobs", auth)).jobs.find((j) => j.id === job.id).context, "A private message");
+  for (const path of [`/api/jobs/${job.id}`, "/api/memories"]) {
+    assert.doesNotMatch(JSON.stringify(await read(path)), /Private words/);
+    assert.match(JSON.stringify(await read(path, auth)), /Private words/);
+  }
   assert.deepEqual(await read("/api/rules"), { rules: "", hidden: true });
   assert.equal((await read("/api/rules", auth)).rules, "- A private rule");
   // An open page cannot test many passwords. One old password in the browser does not block the user.
@@ -564,4 +572,33 @@ test("verification sets PENDING_REVIEW separately from human ACCEPTED, and reque
   assert.equal(fb2.decision, "accept");
   assert.equal(db.listJobFeedback(job.id).length, 2);
   assert.equal(buildBoard(db).cards[0].acceptance, "ACCEPTED");
+});
+
+test("the report counts only what is true for each task", () => {
+  const { db, scheduler } = setup();
+  const at = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  const has = (title, patch, extra = {}, links = {}) => {
+    const { job } = scheduler.createAndDispatchJob({ title, objective: "Test objective", hold: true, ...extra }, links);
+    db.updateJob(job.id, patch);
+    return job.id;
+  };
+  const code = { repository: { name: "app" } };
+  has("Research", { status: "COMPLETED", startedAt: at(2), completedAt: at(1) });
+  has("Later", { status: "READY", startedAt: at(2), completedAt: at(1), summary: "Old words" }, code);
+  const old = has("Old task", { status: "COMPLETED", startedAt: at(70), completedAt: at(1) }, code);
+  db.appendEvent({ jobId: old, level: "info", type: "task.started", message: "The agent starts attempt 1 of 2." });
+  // The goal waits for its parts, so the parts are the result.
+  const goal = has("Goal", { startedAt: undefined }, code);
+  const part = has("Part", { status: "NEEDS_ATTENTION", startedAt: at(2), completedAt: at(1), error: "The tests fail" }, code, { goalId: goal });
+
+  const report = buildReport(db);
+  assert.deepEqual([report.tested, report.done, report.needsYou, report.running], [1, 1, 1, 0]);
+  assert.deepEqual(report.tasks.filter((t) => t.result === "needs_you").map((t) => t.id), [part]);
+  assert.deepEqual(report.moments.filter((m) => m.jobId === old && m.tone === "start").map((m) => m.text), ["Work continued."]);
+  assert.match(report.markdown, /1 task done and tested, 1 done without tests, 1 for you to check/);
+  assert.match(report.markdown, /## Waits for the next night\n- \*\*Later\*\*/);
+
+  // With the combined work, the parts do not count again.
+  db.updateJob(goal, { status: "COMPLETED", startedAt: at(1), completedAt: at(0) });
+  assert.deepEqual([buildReport(db).tested, buildReport(db).needsYou], [2, 0]);
 });

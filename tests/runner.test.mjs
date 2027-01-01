@@ -159,7 +159,7 @@ async function setup(t, { runner = true, maxParallel = 3, testScript = "node tes
   const repositoryJobs = new RepositoryJobs(db, broker, worker);
   const capability = { id: "any" };
   const plan = { rationale: "test", tasks: [{ key: "a", title: "Step", instructions: "test", dependsOn: [], capabilityId: "any", runtime: "openrouter_loop", connectorScopes: [], riskLevel: "READ_ONLY", verifiers: [] }] };
-  const scheduler = new JobScheduler(
+  const makeScheduler = (jobs) => new JobScheduler(
     db,
     { list: () => [capability], get: () => capability },
     { planJob: async () => ({ mode: "test", costUsd: 0, plan }) },
@@ -167,8 +167,9 @@ async function setup(t, { runner = true, maxParallel = 3, testScript = "node tes
     { verify: async (job, task, attempt) => ({ id: `v_${task.id}`, jobId: job.id, taskId: task.id, attempt, passed: true, deterministicChecks: [], createdAt: new Date().toISOString() }) },
     { health: async () => ({ mode: "local", zeroProviderKeysInEnv: true }) },
     maxParallel,
-    repositoryJobs,
+    jobs,
   );
+  const scheduler = makeScheduler(repositoryJobs);
   const app = createApiApp({ config: { password: PASSWORD, publicDemo: false, publicView: false, maxParallel, webhookSecret: "" }, db, scheduler, broker, repositoryJobs, connectors: { statusSummary: () => [] }, capabilities: { list: () => [] } });
   const server = await new Promise((resolve) => {
     const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, () => resolve(s));
@@ -204,7 +205,7 @@ async function setup(t, { runner = true, maxParallel = 3, testScript = "node tes
   const add = async (objective, extra = {}) =>
     (await call("POST", "/api/jobs", { title: "Fix the sum", objective, repository: { name: "my-app" }, ...extra })).job.id;
   const ended = (id) => until(async () => { const c = await card(id); return c?.completedAt && c; });
-  return { workerDir, db, broker, scheduler, call, card, until, add, ended, git, repo, tmp, url, child, startRunner };
+  return { workerDir, db, broker, scheduler, makeScheduler, call, card, until, add, ended, git, repo, tmp, url, child, startRunner };
 }
 
 const show = (s, id, file) => s.git("show", `nightshift/${id}:${file}`);
@@ -265,9 +266,14 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     // Continue gives the saved findings to the agent, and the user can also accept the change as it is.
     assert.equal(open.canAccept, true);
     const before = s.db.countEvents(open.id, "task.started");
+    const sent = [];
+    const { run } = s.broker;
+    s.broker.run = function (request, ...rest) { sent.push(request); return run.call(this, request, ...rest); };
     await s.call("POST", `/api/jobs/${open.id}/continue`);
     await s.until(() => s.db.countEvents(open.id, "task.started") > before);
     await s.until(() => s.db.getJob(open.id).status === "NEEDS_ATTENTION");
+    s.broker.run = run;
+    assert.match(sent[0].feedback, /a different agent reviewed your change[^]*text input gives a wrong sum/);
     assert.match(show(s, open.id, "repaired.txt"), /yes/);
     await s.call("POST", `/api/jobs/${open.id}/review`, { decision: "accept" });
     const accepted = await s.card(open.id);
@@ -284,15 +290,15 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
   });
 
   test("the run from before a restart completes, and a second run does not start", async (t) => {
-    const s = await setup(t, { runner: false });
+    const s = await setup(t, { runner: false, maxParallel: 9 });
     const poll = (broker, runs = [], runnerId = "runner-one") => broker.poll({ runnerId, agents: ["Pi"], repositories: ["my-app"], onGitHub: [], can: [], runs });
     const first = async (title) => {
       const id = await s.add("Repair it", { title });
       const start = await s.until(() => { const orders = poll(s.broker); return orders.start.length > 0 && orders.start; });
       return { id, run: start[0].id, active: { id: start[0].id, step: "change", activity: "", tokens: 0 } };
     };
-    const restart = () => {
-      const broker = new RunnerBroker(new AgentLimits(s.db), undefined, undefined, s.db);
+    const restart = (lostAfterMs) => {
+      const broker = new RunnerBroker(new AgentLimits(s.db), lostAfterMs, undefined, s.db);
       const jobs = new RepositoryJobs(s.db, broker, {});
       t.after(() => broker.close());
       return { broker, jobs };
@@ -311,6 +317,7 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     poll(two.broker, [a.active]);
     two.broker.finish(a.run, { ...empty, usage });
     assert.equal(s.db.getJob(a.id).status, "QUEUED");
+    assert.equal(s.db.getJob(a.id).spentUsd, 0.4);
     assert.equal(two.jobs.canRun(s.db.getJob(a.id)), true);
 
     // A run that the user stopped after the restart gets a stop order, and its late result does not count.
@@ -323,6 +330,51 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     assert.deepEqual(poll(three.broker, [b.active]).stop, [b.run]);
     three.broker.finish(b.run, { ...empty, usage });
     assert.equal(s.db.getJob(b.id).status, "READY");
+
+    // A different runner that connects first does not start the job. The result of the first runner moves the card.
+    const c = await first("Two runners");
+    s.db.updateJob(c.id, { status: "QUEUED" });
+    const four = restart();
+    poll(four.broker, [], "runner-two");
+    assert.equal(four.jobs.canRun(s.db.getJob(c.id)), false);
+    assert.deepEqual(poll(four.broker, [c.active]).stop, []);
+    assert.equal((await s.card(c.id)).column, "working");
+    four.broker.finish(c.run, { ...empty, usage, summary: "Done.", changes: { branch: `nightshift/${c.id}`, files: [{ path: "sum.js", added: 1, removed: 1 }] }, test: { command: "npm test", passed: true, output: "ok", durationMs: 1 } });
+    await s.until(() => s.db.getJob(c.id).status === "COMPLETED");
+    assert.equal((await s.card(c.id)).column, "done");
+
+    // A runner that does not connect again, or that lost the run, gives the job free.
+    const d = await first("Lost");
+    s.db.updateJob(d.id, { status: "QUEUED" });
+    const five = restart(40);
+    poll(five.broker, [], "runner-two");
+    assert.equal(five.jobs.canRun(s.db.getJob(d.id)), false);
+    await s.until(() => { poll(five.broker, [], "runner-two"); return five.jobs.canRun(s.db.getJob(d.id)); });
+    const e = await first("Forgotten");
+    s.db.updateJob(e.id, { status: "QUEUED" });
+    const six = restart();
+    poll(six.broker);
+    assert.equal(six.jobs.canRun(s.db.getJob(e.id)), true);
+  });
+
+  test("the user can pause and correct a run from before a restart", async (t) => {
+    const s = await setup(t, { runner: false });
+    const poll = (broker, runs = []) => broker.poll({ runnerId: "runner-one", agents: ["Pi"], repositories: ["my-app"], onGitHub: [], can: [], runs });
+    const ids = [await s.add("Repair it"), await s.add("Repair it")];
+    const started = [];
+    await s.until(() => { started.push(...poll(s.broker, started.map((r) => ({ id: r.id, step: "change", activity: "", tokens: 0 }))).start); return started.length === 2; });
+    for (const id of ids) s.db.updateJob(id, { status: "QUEUED" });
+    const broker = new RunnerBroker(new AgentLimits(s.db), undefined, undefined, s.db);
+    t.after(() => broker.close());
+    const scheduler = s.makeScheduler(new RepositoryJobs(s.db, broker, {}));
+    const active = started.map((r) => ({ id: r.id, step: "change", activity: "", tokens: 0 }));
+    poll(broker, active);
+    assert.equal(scheduler.pauseJob(ids[0]).place.paused, true);
+    scheduler.messageJob(ids[1], "Keep the old name");
+    assert.deepEqual(poll(broker, active).stop.sort(), started.map((r) => r.id).sort());
+    const next = await s.until(() => poll(broker).start[0]);
+    assert.equal(next.jobId, ids[1]);
+    assert.match(next.context, /Keep the old name/);
   });
 
   test("the cost of a stopped run counts, and the next run waits for it", async (t) => {

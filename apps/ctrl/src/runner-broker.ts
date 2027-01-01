@@ -45,7 +45,7 @@ export class RunnerBroker {
   /** The runs that stopped early. Their usage still counts. `pending` is true while the runner still saves the work. */
   private readonly stopped = new Map<string, { jobId: string; runnerId?: string; pending: boolean }>();
   /** Runs from before a restart of the control service. Their runner still works on them, and their result counts. */
-  private readonly earlier = new Map<string, { jobId: string; runnerId: string }>();
+  private readonly earlier = new Map<string, { jobId: string; runnerId: string; waitUntil?: number }>();
   private readonly orders = new Map<string, OpenOrder>();
   private readonly readyHandlers: Array<() => void> = [];
   private recoveredHandler?: (jobId: string, result: RunResult) => void;
@@ -58,10 +58,12 @@ export class RunnerBroker {
     private readonly limits: AgentLimits,
     private readonly lostAfterMs = 60_000,
     private readonly answerMs = 55_000,
-    private readonly db?: Pick<NightshiftDB, "events" | "getJob" | "updateJob" | "activeRunJob" | "saveActiveRun" | "takeActiveRun" | "deleteActiveRun" | "deleteActiveRunsForJob">,
+    private readonly db?: Pick<NightshiftDB, "events" | "getJob" | "updateJob" | "activeRunJob" | "listActiveRuns" | "saveActiveRun" | "takeActiveRun" | "deleteActiveRun" | "deleteActiveRunsForJob">,
     private readonly idlePollMs = 3_000,
     private readonly governor?: ResourceGovernor,
   ) {
+    // The runner of each saved run gets time to connect again. A different runner must not start the job in that time.
+    for (const run of db?.listActiveRuns() ?? []) this.earlier.set(run.id, { ...run, waitUntil: Date.now() + lostAfterMs });
     this.watch = setInterval(() => {
       this.dropLostRunners();
       this.checkReady();
@@ -125,7 +127,7 @@ export class RunnerBroker {
     return this.add(newId("run"), { request, prefer, onProgress });
   }
 
-  /** True while a runner completes a run of this job that started before a restart. */
+  /** True while a runner completes a run of this job that started before a restart, or can still connect again with it. */
   finishesEarlierRun(jobId: string): boolean {
     return [...this.earlier.values()].some((r) => r.jobId === jobId);
   }
@@ -188,7 +190,7 @@ export class RunnerBroker {
       const jobId = this.db?.activeRunJob(progress.id);
       if (jobId && !this.hasRun(jobId)) {
         // An agent works on it, so it is not a task that waits for the night.
-        if (!this.earlier.has(progress.id)) this.db!.updateJob(jobId, { place: { column: "working", order: 0, held: true } });
+        if (this.earlier.get(progress.id)?.waitUntil !== undefined || !this.earlier.has(progress.id)) this.db!.updateJob(jobId, { place: { column: "working", order: 0, held: true } });
         this.earlier.set(progress.id, { jobId, runnerId });
         continue;
       }
@@ -198,6 +200,11 @@ export class RunnerBroker {
     // A run that is not in the list any more left its copy of the repository.
     const listed = new Set(runs.map((r) => r.id));
     for (const [id, run] of this.stopped) if (run.runnerId === runnerId && !listed.has(id)) run.pending = false;
+    for (const [id, run] of this.earlier) {
+      if (run.runnerId !== runnerId || listed.has(id)) continue;
+      this.earlier.delete(id);
+      this.ready = "";
+    }
     this.checkReady();
 
     const paused = agents.flatMap((agent) => {
@@ -255,7 +262,8 @@ export class RunnerBroker {
     } else if (stoppedJobId) {
       this.countCost(stoppedJobId, result);
     } else if (persistedJobId) {
-      if (!this.hasRun(persistedJobId)) this.recoveredHandler?.(persistedJobId, result);
+      if (this.hasRun(persistedJobId)) this.countCost(persistedJobId, result);
+      else this.recoveredHandler?.(persistedJobId, result);
       this.agentsChanged();
     }
     return true;
@@ -379,7 +387,7 @@ export class RunnerBroker {
       if (now - runner.seenAt > this.lostAfterMs) this.runners.delete(id);
     }
     for (const [id, run] of this.earlier) {
-      if (this.runners.has(run.runnerId)) continue;
+      if (this.runners.has(run.runnerId) || now < (run.waitUntil ?? 0)) continue;
       this.forget(id, run.jobId, run.runnerId);
       // The job can start again on a different runner.
       this.ready = "";

@@ -1,4 +1,5 @@
 import { Markdown } from "./Markdown";
+import { Replay } from "./Replay";
 import { FileText, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { api, type Artifact, type BoardCard, type MemoryRecord } from "../api";
@@ -52,6 +53,8 @@ const SESSION_GAP_MS = 30 * 60_000;
 
 /** Shows the latest night: one lane for each task, one bar for each step. */
 export function Timeline({ cards, now, onOpen }: { cards: BoardCard[]; now: number; onOpen: (id: string) => void }) {
+  /** The time that the replay shows. Without a replay, the timeline shows all work until now. */
+  const [at, setAt] = useState<number>();
   const from = (c: BoardCard) => Math.min(Date.parse(c.startedAt!), Date.parse(c.queuedAt ?? c.startedAt!));
   const to = (c: BoardCard) => Date.parse(c.startedAt!) + workedMs(c, now);
 
@@ -76,6 +79,7 @@ export function Timeline({ cards, now, onOpen }: { cards: BoardCard[]; now: numb
     width: `max(4px, ${((b - a) / span) * 100}%)`,
   });
   const live = lanes.some(isWorking);
+  const limit = at ?? Infinity;
 
   return (
     <div className="scroll">
@@ -86,6 +90,7 @@ export function Timeline({ cards, now, onOpen }: { cards: BoardCard[]; now: numb
           <span className="key key-running">In progress</span>
           <span className="key key-failed">Failed</span>
         </div>
+        <Replay begin={begin} end={end} at={at} onSeek={setAt} />
         <div className="lane lane-axis">
           <span>{new Date(begin).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
           <div className="track">
@@ -110,20 +115,22 @@ export function Timeline({ cards, now, onOpen }: { cards: BoardCard[]; now: numb
                 {ticks.map((t) => (
                   <i key={t} className="grid-line" style={{ left: `${(t / span) * 100}%` }} />
                 ))}
-                {live && <i className="now-line" />}
-                {from(c) < start && <span className="bar bar-waiting" style={place(from(c), start)} />}
+                {at !== undefined ? <i className="now-line" style={{ left: `${((at - begin) / span) * 100}%` }} /> : live && <i className="now-line" />}
+                {from(c) < start && from(c) <= limit && <span className="bar bar-waiting" style={place(from(c), Math.min(start, limit))} />}
                 {c.steps.items
                   .filter((s) => s.startedAt)
                   .map((s, i, all) => {
                     const a = Date.parse(s.startedAt!);
                     // Two steps can run at the same time. Put the second one in the lower row.
+                    if (a > limit) return null;
+                    const b = a + workedMs(s, now);
                     const low = all.slice(0, i).some((p) => Date.parse(p.startedAt!) + workedMs(p, now) > a + 50);
                     return (
                       <button
                         key={i}
                         type="button"
-                        className={`bar bar-step bar-${s.status.toLowerCase()} ${low ? "bar-low" : ""} ${(a - begin) / span > 0.6 ? "bar-late" : ""}`}
-                        style={place(a, a + workedMs(s, now))}
+                        className={`bar bar-step bar-${b > limit ? "running" : s.status.toLowerCase()} ${low ? "bar-low" : ""} ${(a - begin) / span > 0.6 ? "bar-late" : ""}`}
+                        style={place(a, Math.min(b, limit))}
                         aria-label={`${s.title}, ${duration(workedMs(s, now))}`}
                         onClick={() => onOpen(c.id)}
                       >

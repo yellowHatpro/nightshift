@@ -116,6 +116,7 @@ To select a model, add it after `=`, for example `--agent pi=openrouter/<model>`
 
 - **Copy report** gives a short Markdown text for a chat or an issue.
 - In a terminal, use `nightshift report`.
+- On the board, **Timeline** > **Replay the night** plays the night again in 15 seconds.
 
 **Allowance:** The **Agents** page shows the tokens that each agent used in the last 5 hours and 7 days. Set an allowance there to keep a part of your plan for the day. The numbers come from the agents, and they include only work for Nightshift.
 
