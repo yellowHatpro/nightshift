@@ -11,6 +11,8 @@ export interface AgentTask {
   sandbox: boolean;
   signal: AbortSignal;
   onActivity: (text: string) => void;
+  /** Called with each message that the agent writes during its work. */
+  onSay: (text: string) => void;
   /** Called with the total of this run each time it changes. Tokens do not include cached input. */
   onUse: (tokens: number, costUsd: number) => void;
 }
@@ -77,6 +79,12 @@ export const REPORT_SCHEMA = {
 /** For agents that cannot promise a result in a fixed form. */
 export const REPORT_RULE = `When the work is complete, end with one message that contains only this JSON object:
 {"summary": "...", "choices": [{"question": "...", "chosen": "...", "alternatives": ["..."]}], "stoppedBefore": ""}`;
+
+/** The part of a message that is for people. The report at its end has its own place on the board. */
+export function spoken(message: string): string {
+  const report = message.search(/(```(json)?\s*)?\{\s*"(summary|choices|stoppedBefore)"/);
+  return (report < 0 ? message : message.slice(0, report)).trim();
+}
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 

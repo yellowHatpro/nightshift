@@ -1,5 +1,5 @@
 import { cleanEnv, runCommand } from "../process.js";
-import { NO_REPORT, overBudget, readFailure, REPORT_SCHEMA, RULES, type Agent, type Failure, type Report } from "./agent.js";
+import { NO_REPORT, overBudget, readFailure, REPORT_SCHEMA, RULES, spoken, type Agent, type Failure, type Report } from "./agent.js";
 import { describe } from "./describe.js";
 
 const SETTINGS = {
@@ -20,7 +20,7 @@ const count = (u: Usage = {}) => (u.input_tokens ?? 0) + (u.cache_creation_input
 interface StreamMessage {
   type: string;
   subtype?: string;
-  message?: { id?: string; usage?: Usage; content?: Array<{ type: string; name?: string; input?: Record<string, unknown> }> };
+  message?: { id?: string; usage?: Usage; content?: Array<{ type: string; text?: string; name?: string; input?: Record<string, unknown> }> };
   usage?: Usage;
   rate_limit_info?: { status?: string; resetsAt?: number };
   is_error?: boolean;
@@ -45,7 +45,7 @@ export const claudeCode: Agent = {
     return res.stdout.trim();
   },
 
-  async run({ folder, prompt, timeoutMs, budgetUsd, model, signal, onActivity, onUse }) {
+  async run({ folder, prompt, timeoutMs, budgetUsd, model, signal, onActivity, onSay, onUse }) {
     let last: StreamMessage | undefined;
     let limit: StreamMessage["rate_limit_info"];
     // One message can come in more than one part, and each part has the same usage.
@@ -82,6 +82,7 @@ export const claudeCode: Agent = {
           onUse([...used.values()].reduce((a, b) => a + b, 0), 0);
         }
         for (const part of (message.type === "assistant" && message.message?.content) || []) {
+          if (part.type === "text") onSay(spoken(part.text ?? ""));
           if (part.type === "tool_use") onActivity(describe(part.name ?? "", part.input ?? {}, folder));
         }
       },

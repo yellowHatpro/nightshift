@@ -12,6 +12,8 @@ interface Run {
   runnerId?: string;
   /** The agent that the user selected, or the agent that must continue its own work. */
   prefer?: string;
+  /** The agent that must not do this run, because it must not review its own change. */
+  avoid?: string;
   /** The agent that starts the run. The progress has the agent that works now. */
   agent?: string;
   progress?: Progress;
@@ -30,7 +32,9 @@ interface OpenOrder {
 type Runner = Pick<RunnerPoll, "agents" | "repositories" | "onGitHub" | "can"> & { seenAt: number };
 
 const knowsGoals = ({ can }: Pick<Runner, "can">) => can.includes("goals");
-const needsGoals = (request: RunRequest) => Boolean(request.mode || request.merge?.length);
+const needsGoals = (request: RunRequest) => (request.mode && request.mode !== "review") || Boolean(request.merge?.length);
+/** A review that no runner takes in this time does not hold the task. */
+const REVIEW_START_MS = 30_000;
 
 const newId = (kind: string) => `${kind}_${crypto.randomBytes(8).toString("hex")}`;
 
@@ -116,10 +120,34 @@ export class RunnerBroker {
 
   /** Waits for a runner to take the work and to finish it. */
   run(request: Omit<RunRequest, "id" | "agents">, onProgress: Run["onProgress"], prefer?: string): Promise<RunResult> {
+    return this.add(newId("run"), { request, prefer, onProgress });
+  }
+
+  /** True when a different agent than `author` can review a change in this repository now. */
+  canReview(repository: string, author: string): boolean {
+    this.dropLostRunners();
+    return this.runnersFor(repository).some((r) => r.can.includes("review") && r.agents.some((a) => a !== author && this.limits.isOn(a) && !this.pausedState(a)));
+  }
+
+  /** Lets a different agent than `author` read a change. Fails soon when no agent is free for it. */
+  review(request: Omit<RunRequest, "id" | "agents" | "mode">, author: string, onProgress: Run["onProgress"]): Promise<RunResult> {
     const id = newId("run");
+    const timer = setTimeout(() => {
+      if (this.runs.get(id) && !this.runs.get(id)!.runnerId) this.fail(id, "No other agent was free");
+    }, REVIEW_START_MS);
+    return this.add(id, { request: { ...request, mode: "review" }, avoid: author, onProgress }).finally(() => clearTimeout(timer));
+  }
+
+  private add(id: string, run: Pick<Run, "prefer" | "avoid" | "onProgress"> & { request: Omit<RunRequest, "id" | "agents"> }): Promise<RunResult> {
     return new Promise((resolve, reject) => {
-      this.runs.set(id, { request: { ...request, id }, prefer, onProgress, resolve, reject });
+      this.runs.set(id, { ...run, request: { ...run.request, id }, resolve, reject });
     });
+  }
+
+  /** The agent that works on a job now, and the tokens that it used in this run until now. */
+  liveOf(jobId: string): { agent?: string; tokens: number } | undefined {
+    const run = [...this.runs.values()].find((r) => r.request.jobId === jobId && r.runnerId);
+    return run && { agent: run.progress?.agent ?? run.agent, tokens: run.progress?.tokens ?? 0 };
   }
 
   /** Stops the run of a job. The runner learns this at its next poll, because the run is then unknown. */
@@ -127,6 +155,8 @@ export class RunnerBroker {
     for (const [id, run] of this.runs) {
       if (run.request.jobId !== jobId) continue;
       this.stopped.set(id, jobId);
+      // The late answer of a stopped run must not count as a result to recover.
+      this.db?.deleteActiveRun(id);
       this.fail(id, "The run was stopped");
     }
     for (const id of [...this.stopped.keys()].slice(0, -100)) this.stopped.delete(id);
@@ -154,13 +184,15 @@ export class RunnerBroker {
     for (const run of this.runs.values()) {
       if (run.runnerId || !repositories.includes(run.request.repository)) continue;
       if (needsGoals(run.request) && !knowsGoals({ can })) continue;
-      const order = this.agentOrder(agents, run.prefer);
+      if (run.request.mode === "review" && !can.includes("review")) continue;
+      const order = this.agentOrder(agents, run.prefer).filter((agent) => agent !== run.avoid);
       const first = order.find((agent) => !this.pausedState(agent) && this.reserve(run.request.jobId, agent));
       if (!first) continue;
       run.agent = first;
       run.request.agents = [first, ...order.filter((agent) => agent !== first)];
       run.runnerId = runnerId;
-      this.db?.saveActiveRun(run.request.id, run.request.jobId, runnerId);
+      // After a restart, the result of a review alone has no use.
+      if (run.request.mode !== "review") this.db?.saveActiveRun(run.request.id, run.request.jobId, runnerId);
       start.push(run.request);
     }
     const pullRequests: PullRequestOrder[] = [];

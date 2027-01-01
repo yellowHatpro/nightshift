@@ -25,7 +25,7 @@ interface CardProps {
 }
 
 export function Card({ card, now, onOpen, handle }: CardProps) {
-  const working = card.column === "working" && !startsNext(card);
+  const working = card.column === "working" && !card.paused && !startsNext(card);
   const failed = isFailed(card);
   const started = card.startedAt && card.column !== "tonight" && !startsNext(card);
   const waiting = card.status === "READY" || card.status === "QUEUED";
@@ -82,6 +82,9 @@ export function Card({ card, now, onOpen, handle }: CardProps) {
           {card.checks.total > 0 &&
             (card.checks.passed === card.checks.total ? <span className="good">Tests passed</span> : <span className="bad">Tests failed</span>)}
         </p>
+      )}
+      {card.review && !working && !waiting && (
+        <p className={`card-note ${card.review.passed ? "" : "bad"}`}>{card.review.passed ? `Reviewed by ${card.review.by}` : `${card.review.by} found a problem`}</p>
       )}
       <CardActions card={card} onCard />
       <p className="card-about">
@@ -187,7 +190,7 @@ export function CardActions({ card, onCard = false }: { card: BoardCard; onCard?
             disabled={busy}
             onClick={() => run(() => (waitsForPlan ? api.approvePlan(card.id) : api.continueJob(card.id)))}
           >
-            {waitsForPlan ? "Approve plan" : "Continue"}
+            {waitsForPlan ? "Approve plan" : card.paused ? "Resume" : "Continue"}
           </button>
           <button type="button" className="button" disabled={busy} onClick={() => run(() => api.cancelJob(card.id))}>
             Remove

@@ -67,6 +67,10 @@ export interface BoardCard {
     items: Array<{ title: string; status: TaskNode["status"]; attempts: number; startedAt?: string; completedAt?: string }>;
   };
   checks: { passed: number; total: number };
+  /** The last review by a different agent or model. */
+  review?: { by: string; passed: boolean };
+  /** The user paused the task in its place. */
+  paused: boolean;
   timeLimitSec: number;
   queuedAt?: string;
   startedAt?: string;
@@ -153,6 +157,8 @@ export interface JobDetail {
   verifications: VerificationReport[];
   feedback: JobFeedback[];
   events: JobEvent[];
+  /** The agent that works now, and its tokens in this run. */
+  live?: { agent?: string; tokens: number };
 }
 
 export interface Health {
@@ -334,6 +340,8 @@ export const api = {
   setPriority: (id: string, priority: Priority) => request("PATCH", `/api/jobs/${id}`, { priority }),
   moveJob: (id: string, to: BoardColumn, before?: string) =>
     request<{ message?: string }>("POST", `/api/jobs/${id}/move`, { to, before }),
+  pauseJob: (id: string) => request("POST", `/api/jobs/${id}/pause`),
+  messageJob: (id: string, text: string) => request("POST", `/api/jobs/${id}/message`, { text }),
   continueJob: (id: string) => request("POST", `/api/jobs/${id}/continue`),
   /** For a goal, `parts` has the keys of the parts that the user wants. Without it, all parts count. */
   approvePlan: (id: string, parts?: string[]) => request("POST", `/api/jobs/${id}/approve-plan`, { parts }),

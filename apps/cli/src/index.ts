@@ -58,6 +58,9 @@ Usage:
   nightshift start                   Start all tasks that wait on the board
   nightshift board                   Show Kanban status board of all jobs
   nightshift status <job-id>         Inspect tasks, checkpoints, artifacts, and receipts for a job
+  nightshift pause <job-id>          Stop the agent and save its work
+  nightshift resume <job-id>         Continue a paused or stopped job
+  nightshift tell <job-id> "<text>"  Send the agent a message. It continues with it
   nightshift briefing                Print your consolidated Morning Briefing
   nightshift approve <action-id>     Approve and execute a staged external action
   nightshift reject <action-id>      Reject a staged external action
@@ -274,6 +277,16 @@ async function main(): Promise<void> {
       case "status":
         await cmdStatus(positional[0] ?? "", jsonOut);
         break;
+      case "pause":
+      case "resume":
+      case "tell": {
+        const [id, ...words] = positional;
+        if (!id || (cmd === "tell" && words.length === 0)) throw new Error(`Usage: nightshift ${cmd} <job-id>${cmd === "tell" ? ' "<text>"' : ""}`);
+        const [route, body] = cmd === "tell" ? ["message", { text: words.join(" ") }] : [cmd === "pause" ? "pause" : "continue", undefined];
+        await apiFetch("POST", `/api/jobs/${encodeURIComponent(id)}/${route}`, body);
+        console.log(cmd === "pause" ? "Paused. The work is saved." : cmd === "tell" ? "Sent. The agent continues with your message." : "The job continues.");
+        break;
+      }
       case "approve": {
         const id = positional[0];
         if (!id) throw new Error("Usage: nightshift approve <action-id>");

@@ -1,9 +1,10 @@
-import { ChevronRight, ExternalLink, FileText } from "lucide-react";
+import { ChevronRight, ExternalLink, FileText, Pause } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type BoardCard, type JobDetail, type AgentState } from "../api";
 import { AgentOptions } from "./Controls";
 import { clock, duration, minutes, shortReason, Sign, SourceMark, Status, useAction, tokens, workedMs } from "../ui";
 import { CardActions } from "./Card";
+import { Live } from "./Live";
 import { Plan } from "./Plan";
 import { Diff } from "./Diff";
 import { Markdown } from "./Markdown";
@@ -50,6 +51,8 @@ export function TaskDetail({ card, agents, now, version, onOpen }: { card: Board
   const diff = detail?.artifacts.find((a) => a.kind === "code_diff" && a.pathOrUri === changes?.branch);
   const files = detail?.artifacts.filter((a) => a !== diff) ?? [];
   const error = load.error || stop.error;
+  const works = card.column === "working" && !card.paused;
+  const showLive = Boolean(card.repository && (card.paused || (works && ["QUEUED", "PLANNING", "RUNNING", "VERIFYING"].includes(card.status))));
 
   return (
     <>
@@ -57,10 +60,17 @@ export function TaskDetail({ card, agents, now, version, onOpen }: { card: Board
         <SourceMark name={card.source} />
         <h1>{card.title}</h1>
         <span className="pane-about">{card.agent ? `${card.source} · Agent: ${card.agent}` : card.source}</span>
-        {card.column === "working" && (
-          <button type="button" className="button push" disabled={stop.busy} onClick={() => stop.run(() => api.cancelJob(card.id))}>
-            Stop
-          </button>
+        {works && (
+          <div className="head-tools push">
+            {card.repository && detail?.live && (
+              <button type="button" className="button" title="The agent stops, and its work is saved" disabled={stop.busy} onClick={() => stop.run(() => api.pauseJob(card.id))}>
+                <Pause size={14} /> Pause
+              </button>
+            )}
+            <button type="button" className="button" title="Ends the task and removes it from the board" disabled={stop.busy} onClick={() => stop.run(() => api.cancelJob(card.id))}>
+              Stop
+            </button>
+          </div>
         )}
       </header>
       <div className="task">
@@ -71,6 +81,7 @@ export function TaskDetail({ card, agents, now, version, onOpen }: { card: Board
             </p>
           )}
           <CardActions card={card} />
+          {detail && showLive && <Live card={card} detail={detail} />}
           {detail?.job.goal && <Plan job={detail.job} card={card} onOpen={onOpen} />}
           {detail ? <TaskDescription job={detail.job} /> : <p>Loading the task…</p>}
           {detail?.job.error ? (
@@ -109,14 +120,15 @@ export function TaskDetail({ card, agents, now, version, onOpen }: { card: Board
                         <pre>{c.evidence}</pre>
                       </details>
                     ))}
-                    {reports.get(t.id)?.criticReview && (
-                      <details className="check">
+                    {detail.verifications.filter((v) => v.taskId === t.id && v.criticReview).map((v) => v.criticReview!).map((r, i) => (
+                      <details key={i} className="check" open={r.verdict !== "PASS"}>
                         <summary>
-                          <Sign state={reports.get(t.id)!.criticReview!.verdict === "PASS" ? "done" : "failed"} /> Review by a second model, {reports.get(t.id)!.criticReview!.score} of 100
+                          <Sign state={r.verdict === "PASS" ? "done" : "failed"} /> {r.model} {r.verdict === "PASS" ? "found no problem" : "found a problem"}
+                          {r.score !== undefined && `, ${r.score} of 100`}
                         </summary>
-                        <pre>{reports.get(t.id)!.criticReview!.findings.join("\n") || "No findings."}</pre>
+                        <pre>{r.findings.join("\n") || "No findings."}</pre>
                       </details>
-                    )}
+                    ))}
                     {!t.error && !t.outputSummary && !reports.get(t.id) && <p>No result yet.</p>}
                   </div>
                 </details>
@@ -248,6 +260,14 @@ export function TaskDetail({ card, agents, now, version, onOpen }: { card: Board
               <dd>{card.repository}</dd>
               <dt>Agent</dt>
               <AgentPicker card={card} agents={agents} />
+            </>
+          )}
+          {card.review && (
+            <>
+              <dt>Reviewer</dt>
+              <dd>
+                {card.review.by}: {card.review.passed ? "no problem" : "found a problem"}
+              </dd>
             </>
           )}
           {card.changes && (

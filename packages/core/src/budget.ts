@@ -34,6 +34,8 @@ export const ReservePolicySchema = z.object({
   timezoneOffsetMin: z.number().int().min(-720).max(840).optional(),
   /** Optional total USD cap for a shift across API providers (planning, discovery, critic, etc.). */
   maxShiftCostUsd: z.number().positive().max(200).optional(),
+  /** A different agent reads each tested change before it is done. Without a value, this is on. */
+  agentReview: z.boolean().optional(),
 });
 export type ReservePolicy = z.infer<typeof ReservePolicySchema>;
 

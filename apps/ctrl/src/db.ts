@@ -1061,9 +1061,10 @@ export class NightshiftDB {
     return full;
   }
 
+  /** The newest events of a job, oldest first. */
   listEventsForJob(jobId: string, limit = 200): JobEvent[] {
     const rows = this.db
-      .prepare("SELECT * FROM job_events WHERE job_id = ? ORDER BY id ASC LIMIT ?")
+      .prepare("SELECT * FROM (SELECT * FROM job_events WHERE job_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC")
       .all(jobId, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: Number(r.id),
@@ -1321,6 +1322,7 @@ export class NightshiftDB {
       morningCutoff: parsed.morningCutoff,
       timezoneOffsetMin: parsed.timezoneOffsetMin,
       maxShiftCostUsd: parsed.maxShiftCostUsd,
+      agentReview: parsed.agentReview,
     };
   }
 

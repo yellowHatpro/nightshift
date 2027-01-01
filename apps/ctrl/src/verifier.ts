@@ -166,7 +166,7 @@ export class TaskVerifier {
 
     const criticPassed =
       criticSpecMinScore === null ||
-      (criticReview !== undefined && criticReview.verdict === "PASS" && criticReview.score >= criticSpecMinScore);
+      (criticReview !== undefined && criticReview.verdict === "PASS" && (criticReview.score ?? 0) >= criticSpecMinScore);
 
     return {
       id: `ver_${crypto.randomBytes(4).toString("hex")}`,

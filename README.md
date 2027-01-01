@@ -93,6 +93,20 @@ To select a model, add it after `=`, for example `--agent pi=openrouter/<model>`
 
 **Large goals:** In **Create task**, select a project, then select **Large goal**. An agent reads the code and makes a plan with up to 8 parts. Open the goal on the board to leave out parts, to ask for a different plan, or to approve it. You can also do this in your agent: "Let Claude make the plan", then "Show me the plan" and "Approve it". Each part is then a task, and different agents can do the parts at the same time. A part that needs another part waits for it, and starts from its branch. At the end, the runner combines all parts on the branch of the goal and runs the tests again. If parts do not fit together, an agent repairs them. All parts must run on the same computer, because the branches are there. Use a goal only for large work, because a plan and more agents use more tokens.
 
+**Review by a different agent:** With two or more agents, a second agent reads each tested change.
+
+- It works in its own copy, so it cannot change the result.
+- If it finds a real problem, the first agent repairs it one time. Then the tests and the review run again.
+- A problem that stays puts the task in **Needs attention**.
+- Without a free second agent, the task ends as before, and the step says "Not reviewed".
+- A review uses more tokens. You can turn it off on the **Agents** page.
+
+**Live view:** Open a task in **Working** to see what the agent does and says.
+
+- **Pause** stops the agent and saves its work. **Resume** continues.
+- Write a message to correct the agent. It saves its work, then continues with your message.
+- In a terminal, use `nightshift pause`, `nightshift resume`, or `nightshift tell <job-id> "<text>"`.
+
 **Allowance:** The **Agents** page shows the tokens that each agent used in the last 5 hours and 7 days. Set an allowance there to keep a part of your plan for the day. The numbers come from the agents, and they include only work for Nightshift.
 
 1. The runner makes a separate copy of the repository, on the branch `nightshift/<task>`. Your folder does not change, and nothing is pushed.

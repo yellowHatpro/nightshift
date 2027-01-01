@@ -19,6 +19,7 @@ import {
   WorkspacePolicySchema,
   jobBranch,
   type ConnectorGrant,
+  type CriticReview,
   type Job,
   type JobEvent,
 } from "@nightshift/core";
@@ -30,7 +31,7 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { installScript } from "./install-script.js";
 import { AgentLimits } from "./agent-limits.js";
-import { buildBoard, canOpenPr } from "./board.js";
+import { buildBoard, canOpenPr, reviewOf } from "./board.js";
 import type { CapabilityRegistry } from "./capabilities.js";
 import type { NightshiftConfig } from "./config.js";
 import type { ConnectorGateway } from "./connectors/index.js";
@@ -99,11 +100,11 @@ const AllowanceSchema = z.object({
   morningCutoff: z.union([CutoffTimeSchema, z.literal("")]).nullish(),
 });
 
-const pullRequestBody = (job: Job): string =>
+const pullRequestBody = (job: Job, review?: CriticReview): string =>
   [
     job.summary,
     job.choices.length > 0 && `## Choices\n${job.choices.map((x) => `- ${x.question} **${x.chosen}**`).join("\n")}`,
-    `The tests passed before Nightshift opened this pull request.${job.agent ? ` Agent: ${job.agent}.` : ""}`,
+    `The tests passed before Nightshift opened this pull request.${job.agent ? ` Agent: ${job.agent}.` : ""}${review?.verdict === "PASS" ? ` ${review.model} reviewed the change and found no problem.` : ""}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -202,6 +203,12 @@ export function createApiApp(deps: ApiDeps): Hono {
     }
     return c.json({ error: "Enter the Nightshift password to continue" }, 401);
   });
+
+  /** The words of an agent can contain code, so a viewer without the password does not get them. */
+  const eventsFor = (c: Context, events: JobEvent[]): JobEvent[] => {
+    const token = (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+    return config.publicDemo || sameSecret(token, config.password) ? events : events.filter((e) => e.type !== "agent.says" && e.type !== "user.message");
+  };
 
   app.onError((err, c) => {
     if (err instanceof SyntaxError) return c.json({ error: "The request is not valid JSON" }, 400);
@@ -487,7 +494,7 @@ export function createApiApp(deps: ApiDeps): Hono {
         jobId: job.id,
         repository: job.repository!.name,
         title: job.title,
-        body: pullRequestBody(job),
+        body: pullRequestBody(job, reviewOf(db, job.id)),
       });
       db.updateJob(job.id, { pullRequest });
       db.appendEvent({ jobId: job.id, level: "success", type: "pull_request", message: `${pullRequest.opened ? "Opened a draft pull request" : "Pushed the branch"}: ${pullRequest.url}` });
@@ -581,6 +588,25 @@ export function createApiApp(deps: ApiDeps): Hono {
     }
   });
 
+  app.post("/api/jobs/:id/pause", (c) => {
+    try {
+      return c.json({ job: scheduler.pauseJob(c.req.param("id")) });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 409);
+    }
+  });
+
+  // A message from the user to the agent. The agent saves its work and continues with it.
+  app.post("/api/jobs/:id/message", async (c) => {
+    const body = z.object({ text: z.string().trim().min(2).max(2000) }).safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json({ error: "Write a message of 2 to 2000 characters" }, 400);
+    try {
+      return c.json({ job: scheduler.messageJob(c.req.param("id"), body.data.text) });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 409);
+    }
+  });
+
   // Records explicit human acceptance or requests a revised iteration across shifts, preserving job identity.
   app.post("/api/jobs/:id/review", async (c) => {
     const id = c.req.param("id");
@@ -646,7 +672,8 @@ export function createApiApp(deps: ApiDeps): Hono {
       stagedActions: db.listStagedActions(id),
       verifications: db.listVerificationsForJob(id),
       feedback: db.listJobFeedback(id),
-      events: db.listEventsForJob(id, 300),
+      events: eventsFor(c, db.listEventsForJob(id, 300)),
+      live: broker.liveOf(id),
     });
   });
 
@@ -699,13 +726,13 @@ export function createApiApp(deps: ApiDeps): Hono {
   app.get("/api/jobs/:id/stream", (c) => {
     const jobId = c.req.param("id");
     return streamSSE(c, async (stream) => {
-      const existing = db.listEventsForJob(jobId, 200);
+      const existing = eventsFor(c, db.listEventsForJob(jobId, 200));
       for (const ev of existing) {
         await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
       }
 
       const handler = (ev: JobEvent) => {
-        void stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
+        for (const e of eventsFor(c, [ev])) void stream.writeSSE({ event: e.type, data: JSON.stringify(e) });
       };
       db.events.on(`job:${jobId}`, handler);
 

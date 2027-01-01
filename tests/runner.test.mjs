@@ -58,10 +58,21 @@ if (does("make a plan, and change no code")) {
   fs.writeFileSync("sum.js", "// this must not stay\\n");
   return answer({ summary: "Two steps." });
 }
+if (does("review the change, and change no code")) {
+  const diff = fs.readFileSync(".nightshift-change.diff", "utf8");
+  if (!/^[+]/m.test(diff)) throw new Error("The reviewer must see the change");
+  const bad = does("FIND-ALWAYS") || (does("FIND-ONCE") && !fs.existsSync("repaired.txt"));
+  use("Read", { file_path: process.cwd() + "/sum.js" });
+  if (!does("NO-REVIEW")) fs.writeFileSync(".nightshift-review.json", JSON.stringify({ verdict: bad ? "REVISE" : "PASS", findings: bad ? ["sum.js: text input gives a wrong sum"] : [] }));
+  fs.writeFileSync("sum.js", "// this must not stay\\n");
+  return answer({ summary: "Reviewed." });
+}
 if (does("## Conflicts")) {
   if (!does("LEAVE-CONFLICT")) for (const [, file] of prompt.split("## Conflicts")[1].matchAll(/^- (\\S+)$/gm)) fs.writeFileSync(file, "both\\n");
   return answer({ summary: "Repaired the conflict." });
 }
+if (does("TALKS") && agent === "claude") say({ type: "assistant", message: { content: [{ type: "text", text: "I found the error in the sign." }] } });
+if (does("a different agent reviewed your change") && does("text input gives a wrong sum")) fs.writeFileSync("repaired.txt", "yes\\n");
 const order = /WRITE (\\S+) (\\w+)/.exec(prompt);
 if (order) fs.writeFileSync(order[1], order[2] + "\\n");
 if (does("NOT-LOGGED-IN") && agent !== "claude") {
@@ -83,7 +94,7 @@ if (does("HUNGRY") && agent === "claude") {
   setInterval(() => {}, 1000);
   return;
 }
-if (does("SLOW")) { write("// part of the work\\n"); setInterval(() => {}, 1000); return; }
+if (does("SLOW") && !does("Hurry up")) { write("// part of the work\\n"); setInterval(() => {}, 1000); return; }
 if (does("AT-LIMIT") && !does("An agent started this task")) throw new Error("The next agent must know about the earlier work");
 if (does("AT-LIMIT") && !/The last steps of Claude Code[^]*- \\S/.test(prompt)) throw new Error("The next agent must know the last steps");
 if (does("NO-CHANGE")) return answer();
@@ -132,7 +143,7 @@ async function setup(t, { runner = true, maxParallel = 3, testScript = "node tes
   }
 
   const db = new NightshiftDB(":memory:");
-  const broker = new RunnerBroker(new AgentLimits(db));
+  const broker = new RunnerBroker(new AgentLimits(db), undefined, undefined, db);
   // A stand-in for the worker. It runs the command in a folder of the test.
   const workerDir = path.join(tmp, "worker");
   const worker = {
@@ -227,6 +238,104 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     return { id, card: await s.until(async () => { const c = await s.card(id); return (c.status === "AWAITING_PLAN_APPROVAL" || c.completedAt) && c; }) };
   };
   const files = (s, ref) => s.git("ls-tree", "--name-only", ref).split("\n");
+
+  test("a different agent reviews the change, and its findings go back to the first agent", async (t) => {
+    const s = await setup(t, { agent: ["claude", "codex"] });
+    const good = await s.ended(await s.add("Repair it", { preferredAgent: undefined }));
+    assert.equal(good.column, "done", good.note);
+    assert.deepEqual(good.review, { by: "Codex", passed: true });
+    assert.equal(good.agent, "Claude Code");
+    assert.deepEqual(good.steps.items.map((i) => i.status), ["SUCCEEDED", "SUCCEEDED", "SUCCEEDED"]);
+    // A review cannot change the code, and nothing of its copy stays.
+    assert.match(show(s, good.id, "sum.js"), /a \+ b/);
+    assert.deepEqual(files(s, `nightshift/${good.id}`), ["package.json", "sum.js", "test.js"]);
+    assert.equal(s.git("branch", "--list", "*review*"), "");
+
+    const fixed = await s.ended(await s.add("FIND-ONCE"));
+    assert.equal(fixed.column, "done", fixed.note);
+    assert.equal(fixed.steps.items[0].attempts, 2);
+    assert.match(show(s, fixed.id, "repaired.txt"), /yes/);
+    assert.equal(fixed.review.passed, true);
+
+    const open = await s.ended(await s.add("FIND-ALWAYS"));
+    assert.equal(open.column, "attention");
+    assert.match(open.note, /The tests passed, but Codex still found a problem: sum\.js/);
+    assert.deepEqual(open.checks, { passed: 1, total: 1 });
+  });
+
+  test("a task is done without a review when there is no usable one", async (t) => {
+    const s = await setup(t, { agent: ["claude", "codex"] });
+    const none = await s.ended(await s.add("NO-REVIEW"));
+    assert.equal(none.column, "done", none.note);
+    assert.equal(none.review, undefined);
+    assert.equal(none.steps.items[2].status, "SKIPPED");
+    // The user can turn the review off, and then there is no step for it.
+    await s.call("PUT", "/api/governance/policy", { agentReview: false });
+    const off = await s.ended(await s.add("Repair it"));
+    assert.equal(off.column, "done", off.note);
+    assert.equal(off.steps.items.length, 2);
+    await s.call("PUT", "/api/governance/policy", { agentReview: true });
+    await s.call("PATCH", "/api/agents/Codex", { enabled: false });
+    assert.equal((await s.ended(await s.add("Repair it"))).steps.items.length, 2);
+  });
+
+  test("the user can see, pause, and correct the work", async (t) => {
+    const s = await setup(t, { maxParallel: 1 });
+    const id = await s.add("SLOW TALKS SAVE-PROMPT");
+    const detail = () => s.call("GET", `/api/jobs/${id}`);
+    await s.until(async () => (await detail()).events.some((e) => e.type === "agent.says" && e.message === "I found the error in the sign."));
+    assert.equal((await detail()).live.agent, "Claude Code");
+
+    await s.call("POST", `/api/jobs/${id}/pause`);
+    const paused = await s.card(id);
+    assert.deepEqual([paused.column, paused.paused, paused.status], ["working", true, "NEEDS_MORE_TIME"]);
+    assert.match((await s.call("POST", `/api/jobs/${id}/pause`)).error, /No agent works/);
+    // The runner sends its last numbers after the stop. They must not change the task.
+    await s.until(async () => (await detail()).usage.length > 0);
+    assert.match((await s.card(id)).note, /^You paused this task/);
+    // A paused task keeps no place, so the next task can run.
+    const other = await s.ended(await s.add("Repair it"));
+    assert.equal(other.column, "done", other.note);
+    await s.call("POST", `/api/jobs/${id}/move`, { to: "working" });
+    assert.equal((await s.card(id)).paused, true);
+
+    assert.equal((await fetch(`${s.url}/api/jobs/${id}/message`, { method: "POST", body: "{}" })).status, 401);
+    assert.match((await s.call("POST", `/api/jobs/${id}/message`, { text: " " })).error, /Write a message/);
+    await s.call("POST", `/api/jobs/${id}/message`, { text: "Hurry up" });
+    const done = await s.ended(id);
+    assert.equal(done.column, "done", done.note);
+    const prompt = show(s, id, "prompt.txt");
+    assert.match(prompt, /Message from the user[^]*Hurry up/);
+    assert.match(prompt, /An agent started this task and stopped before the end/);
+    assert.match((await s.call("POST", `/api/jobs/${id}/message`, { text: "More" })).error, /No agent will work/);
+  });
+
+  test("a message to a working agent restarts it, and a paused task can resume without one", async (t) => {
+    const s = await setup(t);
+    const id = await s.add("SLOW work");
+    const edits = () => s.until(async () => (await s.card(id)).steps.current === "Edits sum.js");
+    await edits();
+    await s.call("POST", `/api/jobs/${id}/pause`);
+    await s.call("POST", `/api/jobs/${id}/continue`);
+    await edits();
+    assert.equal((await s.card(id)).paused, false);
+    await s.call("POST", `/api/jobs/${id}/message`, { text: "Hurry up" });
+    const done = await s.ended(id);
+    assert.equal(done.column, "done", done.note);
+    assert.match(show(s, id, "sum.js"), /a \+ b/);
+  });
+
+  test("an older runner gets no review", async (t) => {
+    const s = await setup(t, { runner: false });
+    const poll = (extra) => s.call("POST", "/api/runner/poll", { runnerId: "old-runner", agents: ["Pi", "Codex"], repositories: ["my-app"], ...extra });
+    await poll();
+    assert.equal(s.broker.canReview("my-app", "Pi"), false);
+    await poll({ can: ["review"] });
+    assert.equal(s.broker.canReview("my-app", "Pi"), true);
+    void s.broker.review({ jobId: "job_00000000", repository: "my-app", title: "t", objective: "o", lastAttempt: true, timeLimitSec: 9, budgetUsd: 1 }, "Pi", () => undefined).catch(() => undefined);
+    assert.deepEqual((await poll()).start, []);
+    assert.deepEqual((await poll({ can: ["review"] })).start[0].agents, ["Codex"]);
+  });
 
   test("a goal becomes parts, they run in order, and the goal has the work of all of them", async (t) => {
     const s = await setup(t, { agent: ["claude", "codex"] });

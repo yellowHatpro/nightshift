@@ -22,10 +22,13 @@ Use this skill whenever the user wants to hand off work asynchronously instead o
 6. **Show the list and the board URL** (`$NIGHTSHIFT_URL`, default `http://127.0.0.1:8080`). Ask the user to agree.
 7. **Start the night.** After the user agrees, call `nightshift_start_night`. Then tell the user that they can go to sleep.
 
+**During the work:** `nightshift_job_status` shows what the agent does now. When the user wants to stop, continue, or correct it, call `nightshift_control_job` with `pause`, `resume`, or `message`.
+
 Tell the user what to expect. Do not promise that every task will be completed:
 - If a choice is easy to undo, Nightshift takes the safest option and puts the task in **Needs attention**.
 - If an action is not easy to undo, Nightshift stops before it and puts the task in **Needs you**.
 - When all agents are at a limit, the task waits in **Tonight** and continues by itself.
+- With two or more agents, a different agent reviews each tested change. A problem that stays puts the task in **Needs attention**.
 - A task at its time limit moves to **Needs more time**, so it does not block the others.
 
 ## How to Deliver the Morning Briefing

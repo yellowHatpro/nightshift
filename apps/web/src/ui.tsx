@@ -127,9 +127,10 @@ export const isFailed = (card: Pick<BoardCard, "column" | "status">) => card.col
 /** True when the user moved the task to Working and it waits for a free place. */
 export const startsNext = (card: Pick<BoardCard, "column" | "status">) => card.column === "working" && card.status === "QUEUED";
 
-export const signOf = (card: Pick<BoardCard, "column" | "status">) => (isFailed(card) ? "failed" : startsNext(card) ? "tonight" : card.column);
+export const signOf = (card: Pick<BoardCard, "column" | "status"> & { paused?: boolean }) => (card.paused ? "more_time" : isFailed(card) ? "failed" : startsNext(card) ? "tonight" : card.column);
 
 function label(card: BoardCard): string {
+  if (card.paused) return "Paused";
   if (isFailed(card)) return "Failed";
   if (startsNext(card)) return "Starts next";
   switch (card.column) {
@@ -139,7 +140,7 @@ function label(card: BoardCard): string {
       if (card.status === "PLANNING") return "Planning";
       return card.steps.items.some((s) => s.status === "VERIFYING") ? "Checking" : "Working";
     case "more_time":
-      return "Paused";
+      return "Needs more time";
     case "attention":
       return card.status === "COMPLETED" ? "Review" : "Stopped";
     case "needs_you":

@@ -480,6 +480,27 @@ summary::-webkit-details-marker { display: none; }
 .diff .good { background: rgba(79, 191, 139, 0.09); }
 .diff .bad { background: rgba(244, 119, 124, 0.09); }
 .diff .place { color: var(--text-3); }
+.head-tools { flex: none; display: flex; gap: 8px; }
+
+/* Live view of the agent */
+.live { display: grid; grid-template-columns: minmax(0, 1fr); border-radius: 12px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); overflow: clip; }
+.live header { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line); color: var(--text-3); font-size: 12px; }
+.task-main .live h2 { padding: 0; font-size: 13px; }
+.live header span { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.live ol { display: grid; align-content: start; gap: 5px; height: 300px; padding: 12px 14px; overflow-y: auto; overscroll-behavior: contain; user-select: text; }
+.live li { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: baseline; gap: 8px; color: var(--text-3); overflow-wrap: anywhere; }
+.live li time { color: var(--text-3); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.live li span { white-space: pre-wrap; }
+.live .live-says { padding: 3px 0; color: var(--text); }
+.live .live-you span { justify-self: start; padding: 5px 10px; border-radius: 9px; background: var(--active); color: var(--text); }
+.live .live-note { color: var(--text-2); }
+.live .live-note.warn { color: var(--orange); }
+.live .live-note.error { color: var(--red); }
+.live form { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 14px; border-top: 1px solid var(--line); }
+.live form input { flex: 1; min-width: 0; height: 32px; padding: 0; border: 0; background: none; box-shadow: none; outline: none; }
+.live form input:is(:hover, :focus, :focus-visible) { background: none; box-shadow: none; outline: none; }
+.live form:focus-within { box-shadow: inset 0 1px 0 var(--focus); }
+.live > .error { padding: 0 14px 10px; }
 .facts .branch { overflow-wrap: anywhere; user-select: text; }
 .log { display: grid; gap: 3px; padding: 4px 0 4px 20px; color: var(--text-2); overflow-wrap: anywhere; user-select: text; }
 .log time { margin-right: 6px; }

@@ -238,12 +238,70 @@ export class JobScheduler {
   continueJob(jobId: string): Job {
     const job = this.db.getJob(jobId);
     if (!job) throw new Error("Job not found");
+    if (job.place?.paused) return this.resumeJob(job);
     if (!["NEEDS_MORE_TIME", "NEEDS_ATTENTION", "FAILED"].includes(job.status) || this.activeJobs.has(jobId)) {
       throw new Error("This job cannot continue now");
     }
     this.db.appendEvent({ jobId, level: "info", type: "job.continued", message: "You continued this job." });
     void this.enqueue(jobId);
     return this.db.getJob(jobId)!;
+  }
+
+  /** Stops the agent now and keeps its work. The job keeps its place on the board, and another job can use the free place. */
+  pauseJob(jobId: string): Job {
+    const job = this.db.getJob(jobId);
+    if (!job) throw new Error("Job not found");
+    if (!job.repository || !this.isStarting(jobId)) throw new Error("No agent works on this task now");
+    this.stopRun(jobId);
+    this.waitAtStep(jobId);
+    this.db.updateJob(jobId, {
+      status: "NEEDS_MORE_TIME",
+      summary: "You paused this task. Its work is saved.",
+      completedAt: new Date().toISOString(),
+      place: { column: "working", order: job.place?.column === "working" ? job.place.order : 0, held: true, paused: true },
+    });
+    this.db.appendEvent({ jobId, level: "info", type: "job.paused", message: "You paused this task. The agent stopped, and its work is saved." });
+    return this.db.getJob(jobId)!;
+  }
+
+  /**
+   * Gives the agent a message from the user. An agent cannot read during its work,
+   * so it stops, its work is saved, and it continues with the message. A paused job continues too.
+   */
+  messageJob(jobId: string, text: string): Job {
+    const job = this.db.getJob(jobId);
+    if (!job) throw new Error("Job not found");
+    if (!job.repository) throw new Error("Only a task in a project can get a message");
+    if (["COMPLETED", "CANCELLED", "AWAITING_PLAN_APPROVAL"].includes(job.status)) throw new Error("No agent will work on this task again. Ask for changes instead");
+    if (job.goal?.approved) throw new Error("This step only combines the parts. Send the message to a part");
+    const works = this.isStarting(jobId);
+    const context = [job.context, `Message from the user during the work. It is newer than the task text, so it comes first:\n${text}`].filter(Boolean).join("\n\n").slice(-16000);
+    this.db.updateJob(jobId, { context });
+    this.db.appendEvent({ jobId, level: "info", type: "user.message", message: text });
+    if (works) this.stopRun(jobId);
+    return works || job.place?.paused ? this.resumeJob(this.db.getJob(jobId)!) : this.db.getJob(jobId)!;
+  }
+
+  private resumeJob(job: Job): Job {
+    this.waitAtStep(job.id);
+    this.db.updateJob(job.id, {
+      status: "QUEUED",
+      queuedAt: new Date().toISOString(),
+      completedAt: undefined,
+      summary: undefined,
+      error: undefined,
+      place: { column: "working", order: job.place?.column === "working" ? job.place.order : 0, held: true },
+    });
+    this.db.appendEvent({ jobId: job.id, level: "info", type: "job.resumed", message: "The task continues from its saved work." });
+    this.pump();
+    return this.db.getJob(job.id)!;
+  }
+
+  /** A step that stopped is not in progress. */
+  private waitAtStep(jobId: string): void {
+    for (const t of this.db.listTasksForJob(jobId)) {
+      if (t.status === "RUNNING" || t.status === "VERIFYING") this.db.updateTask(t.id, { status: "PENDING", outputSummary: undefined });
+    }
   }
 
   /**
@@ -512,8 +570,8 @@ export class JobScheduler {
     const [previous, next] = [order[index - 1], order[index]];
     order.splice(index, 0, moved);
     order.forEach((j, i) => {
-      const held = j.place?.column === column && j.place.held;
-      this.db.updateJob(j.id, { place: { column, order: i, held } });
+      const { held = false, paused } = j.place?.column === column ? j.place : {};
+      this.db.updateJob(j.id, { place: { column, order: i, held, paused } });
     });
     if (column !== "tonight") return;
     const score = waitingScore(moved, now);

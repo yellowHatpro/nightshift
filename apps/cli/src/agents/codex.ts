@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { cleanEnv, runCommand } from "../process.js";
-import { NO_REPORT, readFailure, readReport, REPORT_SCHEMA, RULES, type Agent } from "./agent.js";
+import { NO_REPORT, readFailure, readReport, REPORT_SCHEMA, RULES, spoken, type Agent } from "./agent.js";
 import { describe } from "./describe.js";
 
 interface CodexEvent {
@@ -22,7 +22,7 @@ export const codex: Agent = {
     return res.stdout.trim().replace(/^codex(-cli)?\s+/i, "");
   },
 
-  async run({ folder, scratch, prompt, timeoutMs, model, signal, onActivity, onUse }) {
+  async run({ folder, scratch, prompt, timeoutMs, model, signal, onActivity, onSay, onUse }) {
     const schema = path.join(scratch, "report.json");
     fs.writeFileSync(schema, JSON.stringify(REPORT_SCHEMA));
     const args = [
@@ -59,7 +59,10 @@ export const codex: Agent = {
         }
         if (event.type === "item.started" && item?.command) onActivity(describe("bash", { command: item.command }, folder));
         if (event.type !== "item.completed") return;
-        if (item?.type === "agent_message") message = item.text ?? "";
+        if (item?.type === "agent_message") {
+          message = item.text ?? "";
+          onSay(spoken(message));
+        }
         for (const change of item?.changes?.slice(0, 1) ?? []) onActivity(describe("edit", { path: change.path }, folder));
       },
     });

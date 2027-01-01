@@ -127,7 +127,7 @@ bash scripts/dev-local.sh   # Run Worker (:8081) + Control Plane & Web UI (:8080
 
 ## 6. Target Architecture
 
-> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, the adapters for Claude Code, Codex, OpenCode, and Pi, reported usage, allowances, handoff between agents, large goals with an approved plan and ordered parts, draft PRs from a tested branch, an optional second test run on the worker Sprite, **Milestone 1** (separate verification vs. human `acceptance`, persistent `revision` counter, `job_feedback` history, `POST /api/jobs/:id/review`, `nightshift_review_job` MCP tool), **Milestone 2** (interactive GitHub issue triage MCQs, deterministic local analyzer + fingerprint cache + optional budget-gated LLM enrichment, per-workspace `autoApplyTriageLabels` opt-in for `nightshift-triaged`, `POST /api/triage/github` & `/apply`, `nightshift_triage_github` / `nightshift_apply_triage` MCP tools), and **Milestone 3** (deterministic `ResourceGovernor`, default 20% daytime reserve + 5% checkpoint headroom, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and phase-level reported vs. estimated accounting), and **Milestone 4** (centralized cross-agent scoped memory with `task`/`workspace`/`user` scopes, automatic Local Runner memory injection & handoff persistence, Memory Hub inspect/add/promote/edit/delete UI & `nightshift_save_memory` MCP tool, and live shift progress bar). Not built: local repo health discovery & ETag issue sync (M5), the Antigravity adapter, and time extensions.
+> **Status: partly built.** Built: the board, holding tasks until the night starts, choices, priority, time limits, parallel tasks, the Local Runner, separate repository copies, the adapters for Claude Code, Codex, OpenCode, and Pi, reported usage, allowances, handoff between agents, large goals with an approved plan and ordered parts, a review by a different agent, a live view with pause and messages, draft PRs from a tested branch, an optional second test run on the worker Sprite, **Milestone 1** (separate verification vs. human `acceptance`, persistent `revision` counter, `job_feedback` history, `POST /api/jobs/:id/review`, `nightshift_review_job` MCP tool), **Milestone 2** (interactive GitHub issue triage MCQs, deterministic local analyzer + fingerprint cache + optional budget-gated LLM enrichment, per-workspace `autoApplyTriageLabels` opt-in for `nightshift-triaged`, `POST /api/triage/github` & `/apply`, `nightshift_triage_github` / `nightshift_apply_triage` MCP tools), and **Milestone 3** (deterministic `ResourceGovernor`, default 20% daytime reserve + 5% checkpoint headroom, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and phase-level reported vs. estimated accounting), and **Milestone 4** (centralized cross-agent scoped memory with `task`/`workspace`/`user` scopes, automatic Local Runner memory injection & handoff persistence, Memory Hub inspect/add/promote/edit/delete UI & `nightshift_save_memory` MCP tool, and live shift progress bar). Not built: local repo health discovery & ETag issue sync (M5), the Antigravity adapter, and time extensions.
 
 ### 6.1 Three zones
 
@@ -229,14 +229,29 @@ A goal is one large task that Nightshift divides into parts. It is a job with `g
 
 The user reviews the goal and opens one pull request for it. Parts have no pull request of their own. The runner says in each poll which features it knows (`can`), so an old runner never gets a goal.
 
-### 6.8 Life of a task
+### 6.8 Review by a different agent
+
+After the tests pass, an agent that did not make the change reads it (`reviewByAgent` in `apps/ctrl/src/repository-job.ts`, `doReview` in `apps/cli/src/runner.ts`).
+- The reviewer works in its own copy, and the runner removes that copy. A review cannot change the result.
+- `REVISE` sends the findings to the first agent one time. Then the tests and the review run again. A finding that stays puts the task in **Needs attention**.
+- The review is an extra check. Without a free second agent, or without a usable answer, a tested task is still **Done**, and its step says "Not reviewed". Never show a review that did not happen.
+- A part of a goal gets no review. The combined work gets one. The user can turn all reviews off in **Agents** (`agentReview`).
+
+### 6.9 Live view, pause, and messages
+
+- Each poll of the runner carries the new lines of the agent (`log`: what it does and says). They are job events (`agent.activity`, `agent.says`). A viewer without the password does not get the words of the agent or of the user.
+- **Pause** stops the agent and saves the work on the branch. The task keeps its place in **Working** (`place.paused`), but other tasks can use the free slot.
+- A coding agent cannot read a message during its work. So a **message** stops it, saves the work, and starts it again with the message in its prompt.
+
+### 6.10 Life of a task
 
 1. **Assign:** Select an agent by skill, remaining allowance, and reset time.
 2. **Work:** The agent gets only the context for its task and works in an isolated copy of the repository.
 3. **Allowance reached:** Save the changes and a handoff note (goal, done, remaining, failed attempts). Move the task to another agent, or wait for the reset.
-4. **Verify:** The worker Sprite runs the tests, one task at a time. On failure, roll back and retry with the evidence, inside the task limits.
-5. **Stage:** Prepare the draft PR for approval.
-6. **Report:** Put the task in the correct column with its proof, choices, and quota used.
+4. **Review:** A different agent reads the tested change (section 6.8).
+5. **Verify:** The worker Sprite runs the tests, one task at a time. On failure, roll back and retry with the evidence, inside the task limits.
+6. **Stage:** Prepare the draft PR for approval.
+7. **Report:** Put the task in the correct column with its proof, choices, and quota used.
 
 ---
 
@@ -266,6 +281,8 @@ The user reviews the goal and opens one pull request for it. Parts have no pull 
 | D18 | Triage analysis runs deterministically locally first (with content-fingerprint caching and $0 cost), with optional LLM enrichment gated by the shift resource budget | Built (Milestone 2) |
 | D19 | Deterministic `ResourceGovernor` enforces a configurable 20% daytime reserve + 5% checkpoint/reporting headroom by default, configurable morning cutoff, per-agent/per-provider reserves, atomic concurrent reservations, and explicit `reported` vs `estimated` accounting without assuming outside-Nightshift visibility | Built (Milestone 3) |
 | D20 | For a large goal, one agent plans, the user approves the plan before the night, and other agents do the parts. Agents do not talk to each other; Git branches and the board carry the work. One goal gives one tested branch | Built |
+| D21 | A different agent reviews each tested change, on by default when two agents are free. A missing review never stops a tested task | Built |
+| D22 | A message to an agent restarts it from its saved work, because the agents take no input during a run | Built |
 
 The CLI and MCP share a local Nightshift login. The runner detects installed adapters when no agent is specified and resolves setup and test commands separately for each trusted repository.
 
@@ -293,7 +310,7 @@ Remove an item when its fix and regression test land.
 
 **Function**
 - The tests of a repository task run on the user's computer, outside the sandbox of the agent. The second run on the worker is for tests that need no installation, because the worker has no internet access.
-- Goals are tested with stand-in agents only. All parts of a goal must run on one computer, because their branches are local.
+- Goals, reviews, and messages are tested with stand-in agents only. All parts of a goal must run on one computer, because their branches are local.
 - The limit messages of the agents are read from their text. They are tested with stand-ins, not with a real limit. Without a known time, an agent waits one hour.
 - Codex reports tokens only at the end of a run, so it can pass its allowance during one run.
 - A full run with a real model is confirmed for OpenCode only, without the sandbox. Claude Code, Codex, and Pi are not confirmed yet.

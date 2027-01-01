@@ -145,6 +145,20 @@ const TOOLS = [
     },
   },
   {
+    name: "nightshift_control_job",
+    description:
+      "Pause a task that an agent works on, resume it, or send the agent a message. Use this when the user wants to stop, continue, or correct the work, for example 'tell it to keep the old API'. With a message, the agent saves its work and continues with the message. To see what the agent does now, use nightshift_job_status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string", description: "The job ID from nightshift_board." },
+        action: { type: "string", enum: ["pause", "resume", "message"] },
+        message: { type: "string", description: "For message: what the agent must know or change." },
+      },
+      required: ["jobId", "action"],
+    },
+  },
+  {
     name: "nightshift_set_allowance",
     description:
       "Set how many tokens an agent of the runner can use, so that Nightshift does not use the full plan of the user. Ask the user for the amount before the night starts. nightshift_board shows the agents, their use, and their allowance. At its allowance, an agent stops, its work is saved, and the next agent continues.",
@@ -247,6 +261,7 @@ const TOOLS = [
         gracefulHeadroomPct: { type: "number", description: "Optional: update checkpoint headroom percentage (0-25)." },
         morningCutoff: { type: "string", description: "Optional: update morning cutoff in HH:MM 24h format (or empty string to clear)." },
         maxShiftCostUsd: { type: "number", description: "Optional: set shift USD cap across API providers." },
+        agentReview: { type: "boolean", description: "Optional: let a different agent review each tested change (default true)." },
       },
     },
   },
@@ -412,6 +427,13 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       return apiFetch("GET", `/api/jobs/${jobId}`);
     }
 
+    case "nightshift_control_job": {
+      const route = `/api/jobs/${encodeURIComponent(String(args.jobId ?? ""))}`;
+      if (args.action === "message") return apiFetch("POST", `${route}/message`, { text: String(args.message ?? "") });
+      if (args.action !== "pause" && args.action !== "resume") throw new Error("action must be pause, resume, or message");
+      return apiFetch("POST", `${route}/${args.action === "pause" ? "pause" : "continue"}`);
+    }
+
     case "nightshift_set_allowance": {
       const tokens = (value: unknown) => (typeof value === "number" ? Math.round(value) : null);
       return apiFetch("PUT", `/api/agents/${encodeURIComponent(String(args.agent ?? ""))}/allowance`, {
@@ -470,13 +492,15 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         args.daytimeReservePct !== undefined ||
         args.gracefulHeadroomPct !== undefined ||
         args.morningCutoff !== undefined ||
-        args.maxShiftCostUsd !== undefined;
+        args.maxShiftCostUsd !== undefined ||
+        args.agentReview !== undefined;
       if (hasUpdate) {
         await apiFetch("PUT", "/api/governance/policy", {
           daytimeReservePct: typeof args.daytimeReservePct === "number" ? args.daytimeReservePct : undefined,
           gracefulHeadroomPct: typeof args.gracefulHeadroomPct === "number" ? args.gracefulHeadroomPct : undefined,
           morningCutoff: typeof args.morningCutoff === "string" ? args.morningCutoff : undefined,
           maxShiftCostUsd: typeof args.maxShiftCostUsd === "number" ? args.maxShiftCostUsd : undefined,
+          agentReview: typeof args.agentReview === "boolean" ? args.agentReview : undefined,
         });
       }
       return apiFetch("GET", "/api/governance");

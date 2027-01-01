@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { runCommand } from "../process.js";
-import { NO_REPORT, overBudget, readFailure, readReport, REPORT_RULE, RULES, type Agent } from "./agent.js";
+import { NO_REPORT, overBudget, readFailure, readReport, REPORT_RULE, RULES, spoken, type Agent } from "./agent.js";
 import { describe } from "./describe.js";
 import { privateEnv, sandboxed } from "./sandbox.js";
 
@@ -27,7 +27,7 @@ export const pi: Agent = {
     return res.output.trim();
   },
 
-  async run({ folder, scratch, prompt, timeoutMs, budgetUsd, model, sandbox, signal, onActivity, onUse }) {
+  async run({ folder, scratch, prompt, timeoutMs, budgetUsd, model, sandbox, signal, onActivity, onSay, onUse }) {
     const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
     const args = [
       // Pi accepts a value only as a separate argument.
@@ -66,6 +66,7 @@ export const pi: Agent = {
         tokens += input + output + cacheWrite;
         onUse(tokens, cost);
         for (const part of last.content ?? []) {
+          if (part.type === "text") onSay(spoken(part.text ?? ""));
           if (part.type === "toolCall") onActivity(describe(part.name ?? "", part.arguments ?? {}, folder));
         }
         tooExpensive = cost > budgetUsd && last.stopReason === "toolUse";

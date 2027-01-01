@@ -16,6 +16,8 @@ const STOPPED = {
   allowance: "used its allowance",
   access: "had no login or no credit",
 } as const;
+const REVIEW_STEP = "Review by a different agent";
+const REVIEW_LIMIT_MS = 10 * 60_000;
 const CLEAR = { outputSummary: undefined, error: undefined, completedAt: undefined };
 
 const plan = (rationale: string, titles: string[]): ExecutionPlan => ({
@@ -90,6 +92,8 @@ export class RepositoryJobs {
     this.db.updateJob(jobId, { status: "RUNNING", startedAt: job.startedAt ?? new Date().toISOString() });
     const deadline = Date.now() + job.constraints.maxDurationSec * 1000;
     let feedback: string | undefined;
+    let maxAttempts = MAX_ATTEMPTS;
+    let repairedReview = false;
     const handover = this.handoverFor(job);
     const { startFrom, merge } = startPoint(this.db, job);
     if (job.goal && merge.length === 0) return this.fail(jobId, change.id, "No part of this goal has a change, so there is nothing to combine.");
@@ -100,12 +104,14 @@ export class RepositoryJobs {
       const now = new Date().toISOString();
       this.db.updateTask(change.id, { status: "RUNNING", attempts: attempt, startedAt: change.startedAt ?? now, ...CLEAR });
       this.db.updateTask(check.id, { status: "PENDING", ...CLEAR });
-      this.log(jobId, change.id, "info", "task.started", mode && attempt === 1 ? `The runner combines ${merge.length} parts on branch ${jobBranch(jobId)}.` : `The agent starts attempt ${attempt} of ${MAX_ATTEMPTS} on branch ${jobBranch(jobId)}.`);
+      const earlierReview = this.findReview(jobId);
+      if (earlierReview) this.db.updateTask(earlierReview.id, { status: "PENDING", ...CLEAR });
+      this.log(jobId, change.id, "info", "task.started", mode && attempt === 1 ? `The runner combines ${merge.length} parts on branch ${jobBranch(jobId)}.` : `The agent starts attempt ${attempt} of ${maxAttempts} on branch ${jobBranch(jobId)}.`);
 
       let result: RunResult;
       try {
         result = await this.broker.run(
-          { ...this.requestFor(job, attempt, deadline), feedback, handover, startFrom, mode, merge: merge.length > 0 ? merge : undefined },
+          { ...this.requestFor(job, deadline), lastAttempt: attempt === maxAttempts, feedback, handover, startFrom, mode, merge: merge.length > 0 ? merge : undefined },
           (progress) => this.showProgress(jobId, progress.step === "change" ? change : check, change.id, progress),
           // The agent that made the change also repairs it.
           attempt > 1 ? this.db.getJob(jobId)!.agent : job.preferredAgent,
@@ -147,7 +153,8 @@ export class RepositoryJobs {
       const { command, passed, output, durationMs } = result.test;
       const onWorker = passed && result.onWorker ? await this.checkOnWorker(jobId, command, result.onWorker, deadline) : undefined;
       if (isStopped()) return this.db.getJob(jobId)!;
-      const criticReview = passed ? await this.reviewDiffWithConnector(this.db.getJob(jobId)!, result.diff, output) : undefined;
+      const agentReviews = passed && (!onWorker || onWorker.passed) && this.canReview(jobId);
+      const criticReview = passed && !agentReviews ? await this.reviewDiffWithConnector(this.db.getJob(jobId)!, result.diff, output) : undefined;
       this.db.insertVerification({
         id: `ver_${crypto.randomBytes(4).toString("hex")}`,
         jobId,
@@ -167,12 +174,23 @@ export class RepositoryJobs {
       const checked = { attempts: attempt, startedAt: testStart, completedAt: new Date().toISOString() };
       if (passed) {
         this.db.updateTask(check.id, { ...checked, status: "SUCCEEDED", outputSummary: `The tests passed in ${(durationMs / 1000).toFixed(1)} s${onWorker ? ", and again on the worker" : ""}.` });
-        return this.end(jobId, { status: "COMPLETED", summary: result.summary });
+        const review = agentReviews ? await this.reviewByAgent(jobId, attempt, deadline, isStopped) : undefined;
+        if (isStopped()) return this.db.getJob(jobId)!;
+        if (!agentReviews && earlierReview) this.db.updateTask(earlierReview.id, { status: "SKIPPED", outputSummary: "Not reviewed. No other agent was free." });
+        if (review?.verdict !== "REVISE") return this.end(jobId, { status: "COMPLETED", summary: result.summary });
+        const found = review.findings.map((f) => `- ${f}`).join("\n");
+        if (repairedReview) {
+          return this.end(jobId, { status: "NEEDS_ATTENTION", error: `The tests passed, but ${review.model} still found a problem: ${review.findings[0]}` });
+        }
+        repairedReview = true;
+        maxAttempts = attempt + 1;
+        feedback = `The tests passed, but a different agent reviewed your change and found these problems. Repair each real problem. Do not change correct code:\n${found}`;
+        continue;
       }
       feedback = `The command "${command}" failed after your last change:\n${output.slice(-6000)}`;
       this.log(jobId, check.id, "warn", "verification.failed", `The tests failed after attempt ${attempt}.`);
-      if (attempt === MAX_ATTEMPTS) {
-        const error = `The tests still fail after ${MAX_ATTEMPTS} attempts. The work is on branch ${jobBranch(jobId)}.`;
+      if (attempt === maxAttempts) {
+        const error = `The tests still fail after ${attempt} attempts. The work is on branch ${jobBranch(jobId)}.`;
         this.db.updateTask(check.id, checked);
         return this.fail(jobId, check.id, error);
       }
@@ -180,7 +198,7 @@ export class RepositoryJobs {
   }
 
   /** The part of a request that is the same for a plan and for a change. */
-  private requestFor(job: Job, attempt: number, deadline: number): Omit<RunRequest, "id" | "agents"> {
+  private requestFor(job: Job, deadline: number): Omit<RunRequest, "id" | "agents" | "lastAttempt"> {
     const workspace = job.externalRef?.workspace ?? job.repository!.name;
     const memories = this.db.searchMemories(`${job.title} ${job.objective}`, 5, { workspace });
     const memoryBlock =
@@ -198,10 +216,81 @@ export class RepositoryJobs {
       title: job.title,
       objective: job.objective,
       context: [job.context, memoryBlock].filter(Boolean).join("\n\n").slice(-16000) || undefined,
-      lastAttempt: attempt === MAX_ATTEMPTS,
       timeLimitSec: Math.max(1, (deadline - Date.now()) / 1000),
       budgetUsd: Math.max(0.01, job.constraints.maxBudgetUsd - this.db.getJob(job.id)!.spentUsd),
     };
+  }
+
+  /** A part of a goal gets no review of its own, because the combined work gets one. */
+  private canReview(jobId: string): boolean {
+    const job = this.db.getJob(jobId)!;
+    return Boolean(job.agent && !job.goalId && this.db.getReservePolicy().agentReview !== false && this.broker.canReview(job.repository!.name, job.agent));
+  }
+
+  /** Lets a different agent read the tested change. Undefined when there was no usable review. This never stops the task. */
+  private async reviewByAgent(jobId: string, attempt: number, deadline: number, isStopped: () => boolean): Promise<(CriticReview & { verdict: "PASS" | "REVISE" }) | undefined> {
+    const job = this.db.getJob(jobId)!;
+    const author = job.agent!;
+    const step = this.reviewStep(jobId);
+    const started = { attempts: step.attempts + 1, startedAt: new Date().toISOString() };
+    this.db.updateTask(step.id, { status: "RUNNING", ...CLEAR, ...started });
+    this.log(jobId, step.id, "info", "review.started", `A different agent than ${author} reads the change.`);
+    let reviewer = "A different agent";
+    let reason = "The review gave no usable result.";
+    let result: RunResult | undefined;
+    try {
+      result = await this.broker.review(
+        { ...this.requestFor(job, Math.min(deadline, Date.now() + REVIEW_LIMIT_MS)), lastAttempt: true, startFrom: jobBranch(jobId) },
+        author,
+        (progress) => {
+          this.showLog(jobId, step.id, progress);
+          if (progress.activity && progress.activity !== this.db.getTask(step.id)!.outputSummary) this.db.updateTask(step.id, { outputSummary: progress.activity });
+        },
+      );
+      reviewer = result.usage.at(-1)?.agent ?? reviewer;
+      // Only the usage of a reviewer goes to the task. Its copy of the code is gone.
+      const now = this.db.getJob(jobId)!;
+      this.db.updateJob(jobId, { spentUsd: Number((now.spentUsd + result.usage.reduce((sum, u) => sum + u.costUsd, 0)).toFixed(5)) });
+      if (result.waits) reason = "Every other agent is at its limit.";
+      else if (result.timedOut) reason = "The time limit of the review passed.";
+      else if (result.error) reason = result.error;
+    } catch (err) {
+      reason = err instanceof Error ? err.message : String(err);
+    }
+    if (isStopped()) return undefined;
+    const completedAt = new Date().toISOString();
+    const verdict = result?.review?.verdict;
+    const findings = result?.review?.findings ?? [];
+    if (!verdict || (verdict === "REVISE" && findings.length === 0)) {
+      this.db.updateTask(step.id, { status: "SKIPPED", outputSummary: `Not reviewed. ${reason}`, completedAt });
+      this.log(jobId, step.id, "warn", "review.skipped", `The change has no review. ${reason}`);
+      return undefined;
+    }
+    const passed = verdict === "PASS";
+    const review = { model: reviewer, verdict, findings };
+    this.db.insertVerification({ id: `ver_${crypto.randomBytes(4).toString("hex")}`, jobId, taskId: step.id, attempt, passed, deterministicChecks: [], criticReview: review, createdAt: completedAt });
+    this.db.updateTask(step.id, {
+      status: passed ? "SUCCEEDED" : "FAILED",
+      outputSummary: passed ? `${reviewer} found no problem.` : undefined,
+      error: passed ? undefined : `${reviewer} found ${findings.length} ${findings.length === 1 ? "problem" : "problems"}.`,
+      completedAt,
+    });
+    this.log(jobId, step.id, passed ? "success" : "warn", passed ? "review.passed" : "review.failed", passed ? `${reviewer} reviewed the change of ${author} and found no problem.` : `${reviewer} reviewed the change of ${author}: ${findings.join(" ")}`);
+    return review;
+  }
+
+  private findReview(jobId: string): TaskNode | undefined {
+    return this.db.listTasksForJob(jobId).find((t) => t.title === REVIEW_STEP);
+  }
+
+  /** The step for the review. It exists only when a review started, so a task with one agent does not show it. */
+  private reviewStep(jobId: string): TaskNode {
+    const found = this.findReview(jobId);
+    if (found) return found;
+    const tasks = this.db.listTasksForJob(jobId);
+    const step: TaskNode = { ...tasks.at(-1)!, id: `task_${crypto.randomBytes(4).toString("hex")}`, title: REVIEW_STEP, instructions: REVIEW_STEP, dependsOn: [tasks.at(-1)!.id], attempts: 0, status: "PENDING", startedAt: undefined, completedAt: undefined, outputSummary: undefined, error: undefined };
+    this.db.insertTasks([step]);
+    return step;
   }
 
   /** Lets an agent divide a goal into parts. Then the plan waits for the user. */
@@ -217,7 +306,7 @@ export class RepositoryJobs {
       let result: RunResult;
       try {
         result = await this.broker.run(
-          { ...this.requestFor(job, attempt, deadline), startFrom: job.repository!.startFrom, mode: "plan", feedback, handover },
+          { ...this.requestFor(job, deadline), lastAttempt: attempt === MAX_ATTEMPTS, startFrom: job.repository!.startFrom, mode: "plan", feedback, handover },
           (progress) => this.showProgress(jobId, step, step.id, progress),
           attempt > 1 ? this.db.getJob(jobId)!.agent : job.preferredAgent,
         );
@@ -295,7 +384,8 @@ export class RepositoryJobs {
 
   /** What the last agent did before it stopped, so that the next one does not start from zero. */
   private handoverFor(job: Job): RunRequest["handover"] {
-    const events = this.db.listEventsForJob(job.id, 5000);
+    const review = this.findReview(job.id)?.id;
+    const events = this.db.listEventsForJob(job.id, 5000).filter((e) => !review || e.taskId !== review);
     // The work on a plan is not a part of the work after it.
     const steps = events
       .slice(events.map((e) => e.type.startsWith("plan.")).lastIndexOf(true) + 1)
@@ -304,7 +394,16 @@ export class RepositoryJobs {
     return steps.length > 0 ? { agent: job.agent, steps: steps.slice(-10) } : undefined;
   }
 
-  private showProgress(jobId: string, task: TaskNode, changeId: string, { activity, agent }: Progress): void {
+  /** Saves what the agent did and said, for the live view. */
+  private showLog(jobId: string, taskId: string, { log = [], agent }: Progress): void {
+    for (const { kind, text } of log) {
+      this.db.appendEvent({ jobId, taskId, level: "info", type: kind === "says" ? "agent.says" : "agent.activity", message: text, meta: agent ? { agent } : undefined });
+    }
+  }
+
+  private showProgress(jobId: string, task: TaskNode, changeId: string, progress: Progress): void {
+    const { activity, agent } = progress;
+    this.showLog(jobId, task.id, progress);
     if (agent && agent !== this.db.getJob(jobId)!.agent) this.db.updateJob(jobId, { agent });
     const current = this.db.getTask(task.id)!;
     if (current.status === "RUNNING" && current.outputSummary === (activity || undefined)) return;
@@ -316,7 +415,8 @@ export class RepositoryJobs {
       startedAt: current.startedAt ?? new Date().toISOString(),
       outputSummary: activity || undefined,
     });
-    if (activity) this.log(jobId, task.id, "info", "agent.activity", activity);
+    // An older runner sends no list, so its last step is all that there is.
+    if (activity && !progress.log) this.log(jobId, task.id, "info", "agent.activity", activity);
   }
 
   private save(jobId: string, taskId: string, attempt: number, result: RunResult): void {

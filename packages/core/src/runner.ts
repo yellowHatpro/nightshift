@@ -29,8 +29,9 @@ export const RunRequestSchema = z.object({
   /**
    * plan: divide the goal into parts, and change nothing.
    * merge: combine the branches in `merge`. An agent works only when there is a conflict or a failed test.
+   * review: read the change on the branch of the job, and change nothing.
    */
-  mode: z.enum(["plan", "merge"]).optional(),
+  mode: z.enum(["plan", "merge", "review"]).optional(),
   /** Branches of other parts to add before the work starts. */
   merge: z.array(z.string()).optional(),
   lastAttempt: z.boolean(),
@@ -57,6 +58,8 @@ export const RunnerPollSchema = z.object({
         agent: AgentNameSchema.optional(),
         /** Tokens that the current agent used in this run until now. */
         tokens: z.number().int().nonnegative().default(0),
+        /** What the agent did and said since the last poll. An older runner sends only `activity`. */
+        log: z.array(z.object({ kind: z.enum(["does", "says"]), text: z.string().max(600) })).max(40).optional(),
       }),
     )
     .max(50)
@@ -110,6 +113,13 @@ export const AgentUseSchema = z.object({
 });
 export type AgentUse = z.infer<typeof AgentUseSchema>;
 
+/** What an agent found in the change of another agent. REVISE means that the change has a real problem. */
+export const AgentReviewSchema = z.object({
+  verdict: z.enum(["PASS", "REVISE"]),
+  findings: z.array(z.string().trim().min(1).max(600)).max(6).default([]),
+});
+export type AgentReview = z.infer<typeof AgentReviewSchema>;
+
 export const ChangeSetSchema = z.object({
   branch: z.string().max(200),
   files: z
@@ -131,6 +141,8 @@ export const RunResultSchema = z.object({
   changes: ChangeSetSchema.optional(),
   /** The plan as JSON text, after a run with the mode "plan". */
   plan: z.string().max(100_000).optional(),
+  /** The result of a run with the mode "review". Missing when the agent gave no usable review. */
+  review: AgentReviewSchema.optional(),
   diff: z.string().max(300_000).default(""),
   /** Missing when the repository has no test command, or when the tests did not start. */
   test: z

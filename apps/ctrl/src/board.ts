@@ -6,6 +6,7 @@ import {
   type BoardColumn,
   type ChangeSet,
   type Choice,
+  type CriticReview,
   type Job,
   type Priority,
   type PullRequest,
@@ -41,6 +42,10 @@ export interface BoardCard {
     items: Array<{ title: string; status: TaskNode["status"]; attempts: number; startedAt?: string; completedAt?: string }>;
   };
   checks: { passed: number; total: number };
+  /** The last review by a different agent or model. */
+  review?: { by: string; passed: boolean };
+  /** The user paused the task in its place. */
+  paused: boolean;
   timeLimitSec: number;
   queuedAt?: string;
   startedAt?: string;
@@ -78,6 +83,13 @@ function noteFor(job: Job, open: StagedAction[], waits?: string, taskError?: str
     default:
       return undefined;
   }
+}
+
+/** The review of the current change. A step that runs again makes its earlier review old. */
+export function reviewOf(db: NightshiftDB, jobId: string): CriticReview | undefined {
+  const ended = new Set(db.listTasksForJob(jobId).filter((t) => t.status === "SUCCEEDED" || t.status === "FAILED").map((t) => t.id));
+  const last = new Map(db.listVerificationsForJob(jobId).map((v) => [v.taskId, v]));
+  return [...last.values()].filter((v) => v.criticReview && ended.has(v.taskId)).at(-1)?.criticReview;
 }
 
 /** Only for work that passed its tests, and only when the user reviewed all choices. A part goes out with its goal. */
@@ -145,6 +157,7 @@ export function buildBoard(
 
     // Count the last verification of each step only. An earlier failed attempt was replaced.
     const lastByTask = new Map(db.listVerificationsForJob(job.id).map((v) => [v.taskId, v]));
+    const review = reviewOf(db, job.id);
     const checks = [...lastByTask.values()].flatMap((v) => v.deterministicChecks);
 
     cards.push({
@@ -182,6 +195,8 @@ export function buildBoard(
         })),
       },
       checks: { passed: checks.filter((c) => c.passed).length, total: checks.length },
+      review: review && { by: review.model, passed: review.verdict === "PASS" },
+      paused: Boolean(job.place?.paused),
       timeLimitSec: job.constraints.maxDurationSec,
       queuedAt: job.queuedAt,
       startedAt: job.startedAt,

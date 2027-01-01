@@ -193,6 +193,7 @@ export function Agents({ agents }: { agents?: AgentState[] }) {
           Each free agent takes a task. The agent at the top is first. When an agent is at its limit, another one continues its task.
         </p>
       )}
+      {gov && agents.length > 1 && <AgentReview on={gov.policy.agentReview !== false} onSaved={reloadGov} />}
       {agents.map((a, i) => <Agent key={a.name} agent={a} move={agents.length > 1 ? moveOf(i) : undefined} nightDay={gov?.policy.daytimeReservePct ?? 20} nightStop={gov?.policy.morningCutoff} />)}
 
       <p className="muted">
@@ -200,6 +201,23 @@ export function Agents({ agents }: { agents?: AgentState[] }) {
           "These numbers show only Nightshift runs. Nightshift cannot see your other agent use."}
       </p>
     </div>
+  );
+}
+
+/** Turns the review by a second agent on or off for all tasks. */
+function AgentReview({ on, onSaved }: { on: boolean; onSaved: () => void }) {
+  const { busy, error, run } = useAction();
+  return (
+    <section className="agent">
+      <header>
+        <h2>Review by a different agent</h2>
+        <div className="agent-tools push">
+          <Switch label="Review by a different agent" on={on} disabled={busy} onChange={(agentReview) => void run(() => api.updateReservePolicy({ agentReview })).then(onSaved)} />
+        </div>
+      </header>
+      <p className="muted">A second agent reads each tested change. If it finds a real problem, the first agent repairs it. This uses more tokens.</p>
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
   );
 }
 

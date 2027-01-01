@@ -264,7 +264,15 @@ export const JobSchema = z.object({
    * The place that the user gave the job on the board. The order counts only in this column.
    * When `held` is true, the job stays in this column until the user moves it or continues it.
    */
-  place: z.object({ column: BoardColumnSchema, order: z.number().int(), held: z.boolean() }).optional(),
+  place: z
+    .object({
+      column: BoardColumnSchema,
+      order: z.number().int(),
+      held: z.boolean(),
+      /** The user paused the job. It continues only when the user says so. */
+      paused: z.boolean().optional(),
+    })
+    .optional(),
   createdAt: z.string(),
   startedAt: z.string().optional(),
   completedAt: z.string().optional(),
@@ -372,7 +380,8 @@ export type DeterministicCheckResult = z.infer<typeof DeterministicCheckResultSc
 
 export const CriticReviewSchema = z.object({
   model: z.string(),
-  score: z.number().min(0).max(100),
+  /** An agent of the user gives no score. */
+  score: z.number().min(0).max(100).optional(),
   verdict: z.enum(["PASS", "REVISE", "FAIL"]),
   findings: z.array(z.string()),
 });
