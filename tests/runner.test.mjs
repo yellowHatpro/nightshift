@@ -438,6 +438,16 @@ describe("the Local Runner", { concurrency: Math.max(4, os.availableParallelism(
     assert.ok(report.moments.some((m) => m.jobId === done.id && m.tone === "good" && /The tests passed/.test(m.text)));
     assert.match(report.markdown, /2 tasks done and tested, 1 for you to check/);
     assert.match(report.markdown, /1 handover at a limit/);
+    // Each task has a short story, and the task that needs the user comes first.
+    const story = (title) => report.tasks.filter((t) => t.result === title).map((t) => t.story);
+    assert.deepEqual(story("tested"), [
+      "Codex found a problem. Claude Code repaired it. The tests passed.",
+      "Claude Code stopped at its limit, and Codex continued. The tests passed.",
+    ]);
+    assert.deepEqual(story("needs_you"), ["Codex found a problem 2 times."]);
+    assert.ok(report.markdown.indexOf("## For you to check") < report.markdown.indexOf("## Done and tested"));
+    assert.match(report.markdown, /: Fixed the sum\.\n  - By Claude Code\. Codex found a problem\./);
+    assert.doesNotMatch(report.markdown, /\n\n\n|\b0 /);
   });
 
   const edited = (s, id) => s.db.listEventsForJob(id, 100).some((e) => e.type === "agent.activity" && /sum\.js/.test(e.message));

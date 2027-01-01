@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type BoardCard } from "../api";
+import { api, type BoardCard, type NightReport } from "../api";
 import { useAction } from "../ui";
 import { CardActions } from "./Card";
 import { Report } from "./Report";
@@ -12,6 +12,7 @@ interface Props {
 
 export function Briefing({ version, cards, onOpen }: Props) {
   const [brief, setBrief] = useState<Awaited<ReturnType<typeof api.briefing>>>();
+  const [report, setReport] = useState<NightReport>();
   const [problem, setProblem] = useState("");
   const [receipt, setReceipt] = useState("");
   const [revision, reload] = useState(0);
@@ -19,9 +20,10 @@ export function Briefing({ version, cards, onOpen }: Props) {
 
   useEffect(() => {
     let active = true;
-    api.briefing().then((data) => {
+    Promise.all([api.briefing(), api.report()]).then(([data, night]) => {
       if (active) {
         setBrief(data);
+        setReport(night);
         setProblem("");
       }
     }, (e: Error) => { if (active) setProblem(e.message); });
@@ -29,10 +31,11 @@ export function Briefing({ version, cards, onOpen }: Props) {
   }, [version, revision]);
 
   if (problem) return <p className="notice" role="alert">{problem} <button className="button" onClick={() => reload((n) => n + 1)}>Retry</button></p>;
-  if (!brief) return <p className="empty">Loading briefing…</p>;
+  if (!brief || !report) return <p className="empty">Loading briefing…</p>;
 
   const labels = brief.pendingActions.filter((a) => a.reversibleLabel).map((a) => a.id);
-  const reviews = brief.completedBriefs.filter(({ job }) => job.acceptance === "PENDING_REVIEW");
+  const reviews = brief.completedBriefs.filter(({ job }) => job.acceptance === "PENDING_REVIEW" && !report.tasks.some((t) => t.id === job.id));
+  const approvals = brief.pendingActions.length;
   const decide = (send: () => Promise<string[]>) => run(async () => {
     setReceipt("");
     try {
@@ -52,10 +55,11 @@ export function Briefing({ version, cards, onOpen }: Props) {
 
   return (
     <div className="agents briefing">
-      <Report version={version} onOpen={onOpen} />
-      <section className="agent">
+      <Report report={report} cards={cards} onOpen={onOpen} />
+      {!report.to && !approvals && !reviews.length && <p className="empty">The report of the night shows here after the first task.</p>}
+      {(approvals > 0 || receipt || error) && <section className="agent">
         <header>
-          <h2>Pending approvals · {brief.pendingActions.length}</h2>
+          <h2>Pending approvals · {approvals}</h2>
           {labels.length > 0 && (
             <button className="button button-primary push" disabled={busy}
               onClick={() => decide(async () => (await api.approveLabels(labels)).results.map((r) => r.status))}>
@@ -65,7 +69,6 @@ export function Briefing({ version, cards, onOpen }: Props) {
         </header>
         {error && <p className="error" role="alert">{error}</p>}
         {receipt && <p role="status">{receipt}</p>}
-        {!brief.pendingActions.length && <p className="muted">No actions waiting for approval.</p>}
         {brief.pendingActions.map((a) => (
           <article key={a.id}>
             <button className="brief-title" onClick={() => onOpen(a.jobId)}>{a.jobTitle}</button>
@@ -85,10 +88,9 @@ export function Briefing({ version, cards, onOpen }: Props) {
             </div>
           </article>
         ))}
-      </section>
-      <section className="agent">
-        <h2>Verified · Pending review ({reviews.length})</h2>
-        {!reviews.length && <p className="muted">No verified tasks waiting for review.</p>}
+      </section>}
+      {reviews.length > 0 && <section className="agent">
+        <h2>Earlier tasks to review · {reviews.length}</h2>
         {reviews.map(({ job }) => {
           const card = cards.find((c) => c.id === job.id);
           return (
@@ -101,7 +103,7 @@ export function Briefing({ version, cards, onOpen }: Props) {
             </article>
           );
         })}
-      </section>
+      </section>}
     </div>
   );
 }

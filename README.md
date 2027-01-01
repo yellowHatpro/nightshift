@@ -113,7 +113,7 @@ To select a model, add it after `=`, for example `--agent pi=openrouter/<model>`
 - Rules can be for all projects or for one project.
 - You can also tell a connected agent: "Add a Nightshift rule: use pnpm."
 
-**Night report:** The **Briefing** page shows what each agent did, when it stopped, and what a review found.
+**Night report:** The **Briefing** page shows the tasks that need you first. Then it shows one row for each completed task: what changed, and what happened. Select a row to see its steps and to accept the change.
 
 - **Copy report** gives a short Markdown text for a chat or an issue.
 - In a terminal, use `nightshift report`.

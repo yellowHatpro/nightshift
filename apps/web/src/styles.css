@@ -725,14 +725,31 @@ form.divided { justify-items: stretch; }
 .report-agents small, .moments time { font-variant-numeric: tabular-nums; }
 .report-bar { height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; }
 .report-bar i { display: block; min-width: 3px; height: 100%; border-radius: 3px; background: var(--accent); }
-.moments { display: grid; padding-top: 12px; border-top: 1px solid var(--line); }
+.report-group { display: grid; }
+.report-group h3 { margin-bottom: 6px; font-size: 13px; font-weight: 500; color: var(--text-3); }
+.report-task { border-top: 1px solid var(--line); }
+.briefing .report-task summary { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 14px; align-items: start; gap: 2px 12px; padding: 11px 6px; margin: 0 -6px; border-radius: 8px; list-style: none; overflow-wrap: anywhere; transition: background-color 150ms; }
+.report-task summary::-webkit-details-marker { display: none; }
+.report-task summary:hover { background: var(--fill); }
+.report-task summary > span { display: grid; gap: 3px; }
+.report-task summary b { color: var(--text); font-weight: 500; }
+.report-task summary small { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.report-task summary > svg:last-child { grid-column: 4; margin-top: 3px; color: var(--text-3); transition: rotate 150ms ease-out; }
+.report-task[open] summary > svg:last-child { rotate: 90deg; }
+.report-needs_you summary > span > span { color: var(--orange); }
+.report-task > div { display: grid; gap: 12px; padding: 4px 0 16px 30px; }
+.report-diff { white-space: nowrap; }
+.moments { display: grid; }
 .moments li { position: relative; display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 26px; padding: 5px 0; color: var(--text-2); overflow-wrap: anywhere; user-select: text; }
 .moments li::before { content: ""; position: absolute; top: 12px; left: 67px; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
 .moments li:not(:last-child)::after { content: ""; position: absolute; top: 22px; bottom: -9px; left: 70px; width: 1px; background: var(--line-2); }
 .moments .moment-good::before { background: var(--green); }
 .moments .moment-warn::before { background: var(--orange); }
-.moments .brief-title { display: inline; margin-right: 4px; color: var(--text); }
-.report-more { justify-self: start; }
+.report-more { justify-self: start; margin-top: 10px; }
+@media (max-width: 760px) {
+  .report-diff { display: none; }
+  .report-task > div { padding-left: 0; }
+}
 .rules-form { display: grid; gap: 10px; }
 .rules-form .button { justify-self: start; }
 .briefing summary { cursor: pointer; color: var(--text-2); }

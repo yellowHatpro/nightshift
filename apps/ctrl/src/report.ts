@@ -3,7 +3,7 @@ import { reviewOf } from "./board.js";
 import type { NightshiftDB } from "./db.js";
 
 const DAY_MS = 24 * 3_600_000;
-const MAX_MOMENTS = 60;
+const MAX_MOMENTS = 300;
 
 /** The events that tell the story of a night. All other events are details of one task. */
 const MOMENTS: Record<string, "start" | "good" | "warn" | "info"> = {
@@ -38,7 +38,7 @@ export interface NightReport {
   reviewed: number;
   sentBack: number;
   agents: Array<{ name: string; tokens: number; costUsd: number; tasks: number }>;
-  tasks: Array<{ id: string; title: string; repository?: string; agent?: string; reviewer?: string; result: "tested" | "done" | "needs_you" | "running" | "waiting"; note?: string; branch?: string; pullRequest?: string }>;
+  tasks: Array<{ id: string; title: string; repository?: string; agent?: string; reviewer?: string; result: "tested" | "done" | "needs_you" | "running" | "waiting"; note?: string; change?: string; story: string; files: number; added: number; removed: number; branch?: string; pullRequest?: string }>;
   moments: Array<{ at: string; jobId: string; title: string; tone: "start" | "good" | "warn" | "info"; text: string }>;
   markdown: string;
 }
@@ -47,6 +47,31 @@ const firstLine = (text: string | undefined, max = 220) => {
   const line = (text ?? "").trim().split("\n")[0]!;
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
+
+/** The first line of a summary, without its Markdown signs. */
+const plain = (text: string | undefined) => firstLine((text ?? "").trim().replace(/^(?:[-*+]|#+|\d+\.)\s+/, "").replaceAll(/\*\*|`/g, "")) || undefined;
+
+/** What happened to one task, in a few short sentences. */
+function storyOf(job: Job, events: JobEvent[]): string {
+  const text: string[] = [];
+  for (const e of events) {
+    const [, first, next] = (e.type === "agent.stopped" && /^(.+?) (?:reached|used|had) .*\. (.+) continued its work\.$/.exec(e.message)) || [];
+    if (next) text.push(`${first} stopped at its limit, and ${next} continued.`);
+  }
+  const failed = events.filter((e) => e.type === "verification.failed").length;
+  if (failed > 0) text.push(`The tests failed ${failed === 1 ? "one time" : `${failed} times`} first.`);
+  const reviews = events.filter((e) => e.type === "review.passed" || e.type === "review.failed");
+  const sentBack = reviews.filter((e) => e.type === "review.failed");
+  const reviewer = (e: JobEvent) => /^(.+?) reviewed the change/.exec(e.message)?.[1] ?? "A different agent";
+  const last = reviews.at(-1);
+  if (sentBack.length > 0) {
+    text.push(`${reviewer(sentBack[0]!)} found a problem${sentBack.length > 1 ? ` ${sentBack.length} times` : ""}.`);
+    if (last?.type === "review.passed") text.push(`${job.agent ?? "The agent"} repaired it.`);
+    else if (job.acceptance === "ACCEPTED") text.push("You accepted the change.");
+  } else if (last) text.push(`${reviewer(last)} found no problem.`);
+  if (job.status === "COMPLETED" && job.repository) text.push("The tests passed.");
+  return text.join(" ");
+}
 
 function momentText(event: JobEvent, job: Job): string {
   // Only a task in a repository has real tests.
@@ -75,6 +100,7 @@ export function buildReport(db: NightshiftDB, now = Date.now()): NightReport {
 
   const agents = new Map<string, { name: string; tokens: number; costUsd: number; jobs: Set<string> }>();
   const moments: NightReport["moments"] = [];
+  const stories = new Map<string, string>();
   let handovers = 0;
   let reviewed = 0;
   let sentBack = 0;
@@ -92,6 +118,7 @@ export function buildReport(db: NightshiftDB, now = Date.now()): NightReport {
     const isNew = Date.parse(job.startedAt!) >= since;
     const startedAt = isNew ? job.startedAt : events.find((e) => e.type === "task.started" && Date.parse(e.createdAt) >= since)?.createdAt;
     if (startedAt) moments.push({ at: startedAt, jobId: job.id, title: job.title, tone: "start", text: isNew ? "Work started." : "Work continued." });
+    stories.set(job.id, storyOf(job, events.filter((e) => Date.parse(e.createdAt) >= since)));
     for (const event of events) {
       if (Date.parse(event.createdAt) < since) continue;
       if (event.type === "agent.stopped" && / continued its work\.$/.test(event.message)) handovers += 1;
@@ -107,6 +134,7 @@ export function buildReport(db: NightshiftDB, now = Date.now()): NightReport {
   const tasks = jobs.map((job): NightReport["tasks"][number] => {
     const result = resultOf(job);
     const review = reviewOf(db, job.id);
+    const changed = job.changes?.files ?? [];
     return {
       id: job.id,
       title: job.title,
@@ -114,7 +142,12 @@ export function buildReport(db: NightshiftDB, now = Date.now()): NightReport {
       agent: job.agent,
       reviewer: review?.verdict === "PASS" ? review.model : undefined,
       result,
-      note: firstLine(result === "needs_you" ? (job.error ?? job.summary) : job.summary) || undefined,
+      note: result === "needs_you" ? plain(job.error ?? job.summary) : undefined,
+      change: result === "tested" || result === "done" ? plain(job.summary) : undefined,
+      story: stories.get(job.id) ?? "",
+      files: changed.length,
+      added: changed.reduce((sum, f) => sum + f.added, 0),
+      removed: changed.reduce((sum, f) => sum + f.removed, 0),
       branch: job.changes?.branch,
       pullRequest: job.pullRequest?.url,
     };
@@ -144,35 +177,42 @@ export function buildReport(db: NightshiftDB, now = Date.now()): NightReport {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** The result in one sentence, without the numbers that are zero. */
+const resultLine = (r: Pick<NightReport, "tested" | "done" | "needsYou">) =>
+  [
+    (r.tested > 0 || r.done + r.needsYou === 0) && `${plural(r.tested, "task")} done${r.tested > 0 ? " and tested" : ""}`,
+    r.done > 0 && `${r.done} done without tests`,
+    r.needsYou > 0 && `${r.needsYou} for you to check`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
 /** A short text that the user can paste into a chat or an issue. */
 function toMarkdown(r: Omit<NightReport, "markdown">): string {
   if (!r.to) return "# Nightshift report\n\nNo task started yet.";
-  const section = (title: string, lines: string[]) => (lines.length > 0 ? `\n## ${title}\n${lines.map((l) => `- ${l}`).join("\n")}\n` : "");
-  const line = (t: NightReport["tasks"][number]) =>
-    [
-      `**${t.title}**`,
-      t.agent && ` by ${t.agent}`,
-      t.reviewer && `, reviewed by ${t.reviewer}`,
-      t.pullRequest ? ` (${t.pullRequest})` : t.branch && ` (\`${t.branch}\`)`,
-      t.result === "needs_you" && t.note && `: ${t.note}`,
-    ]
-      .filter(Boolean)
-      .join("");
+  const section = (title: string, lines: string[]) => lines.length > 0 && `## ${title}\n${lines.join("\n")}`;
+  const line = (t: NightReport["tasks"][number]) => {
+    const text = t.note ?? t.change;
+    const details = [t.agent && `By ${t.agent}.`, t.story, t.pullRequest ?? (t.branch && `Branch \`${t.branch}\``)].filter(Boolean).join(" ");
+    return `- **${t.title}**${text ? `: ${text}` : ""}${details ? `\n  - ${details}` : ""}`;
+  };
   const of = (result: NightReport["tasks"][number]["result"]) => r.tasks.filter((t) => t.result === result).map(line);
-  return [
-    `# Nightshift report, ${r.to.slice(0, 10)}\n`,
-    `- ${plural(r.tested, "task")} done and tested, ${r.done > 0 ? `${r.done} done without tests, ` : ""}${r.needsYou} for you to check`,
-    `- ${plural(r.files, "file")} changed (+${r.added} -${r.removed})`,
-    r.reviewed > 0 && `- ${plural(r.reviewed, "review")} by a different agent, ${r.sentBack} sent back`,
+  const facts = [
+    r.files > 0 && `- ${plural(r.files, "file")} changed (+${r.added} -${r.removed})`,
+    r.reviewed > 0 && `- ${plural(r.reviewed, "review")} by a different agent${r.sentBack > 0 ? `, ${r.sentBack} found a problem` : ""}`,
     r.handovers > 0 && `- ${plural(r.handovers, "handover")} at a limit`,
+  ].filter(Boolean);
+  return [
+    `# Nightshift report, ${r.to.slice(0, 10)}`,
+    `**${resultLine(r)}**`,
+    facts.join("\n"),
+    section("For you to check", of("needs_you")),
     section("Done and tested", of("tested")),
     section("Done without tests", of("done")),
-    section("For you to check", of("needs_you")),
     section("Still in progress", of("running")),
     section("Waits for the next night", of("waiting")),
-    section("Agents", r.agents.map((a) => `${a.name}: ${a.tokens.toLocaleString("en-US")} tokens, ${plural(a.tasks, "task")}`)),
+    section("Agents", r.agents.map((a) => `- ${a.name}: ${a.tokens.toLocaleString("en-US")} tokens, ${plural(a.tasks, "task")}`)),
   ]
     .filter(Boolean)
-    .join("\n")
-    .trim();
+    .join("\n\n");
 }
