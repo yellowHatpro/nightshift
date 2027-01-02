@@ -290,7 +290,7 @@ export class ConnectorGateway {
           },
           {
             title: "Sprites Connectors & Deny-by-Default Gateway Policies",
-            url: "https://fly.io/docs/",
+            url: "https://fly.io/hackmas/",
             snippet:
               "Credentials remain in the Fly control plane and are injected at the gateway with endpoint allow/block policies.",
           },
